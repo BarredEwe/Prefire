@@ -12,82 +12,52 @@ struct PrefireCacheManager {
     }
 
     func loadOrGenerate(
-        sources: [Path],
-        template: String,
+        sources: [(Path, String)],
+        defaultEnabled: Bool,
         parseTypes: () throws -> [ParsedType],
         parsePreviews: () async throws -> [String: RawPreviewModel]
     ) async throws -> (types: [ParsedType], previews: [String: RawPreviewModel]) {
-        let key = fingerprint(for: sources, extra: template + "\npreview-model-cache-v3")
-        let dir = Path.cachesDir(sourcePath: sources.first ?? .current, basePath: cacheBasePath)
-        let typesFile = dir + "\(version)-\(key).types.json"
-        let previewsFile = dir + "\(version)-\(key).previews.json"
-
-        var types: [ParsedType]?
-        var previews: [String: RawPreviewModel]?
-
-        if typesFile.exists {
-            do {
-                let data = try Data(contentsOf: typesFile.url)
-                types = try JSONDecoder().decode([ParsedType].self, from: data)
-            } catch {
-                Logger.warning("⚠️ Failed to read Types cache: \(error)")
-            }
-        }
-
-        if previewsFile.exists {
-            do {
-                let data = try Data(contentsOf: previewsFile.url)
-                previews = try JSONDecoder().decode([String: RawPreviewModel].self, from: data)
-            } catch {
-                Logger.warning("⚠️ Failed to read Previews cache: \(error)")
-            }
-        }
-
-        let cacheStamp = typesFile.lastModification
-        let isCacheFresh = cacheStamp != nil && sources.allSatisfy {
-            ($0.lastModification ?? .distantPast) <= cacheStamp!
-        }
-
-        if let types, let previews, isCacheFresh {
-            Logger.info("✅ Loaded types and previews from fresh cache.")
-            return (types, previews)
-        } else {
-            Logger.info("♻️ Cache expired or missing. Regenerating…")
-        }
-
-        let freshTypes = try parseTypes()
-        let freshPreviews = try await parsePreviews()
-
-        let tData = try JSONEncoder().encode(freshTypes)
-        let pData = try JSONEncoder().encode(freshPreviews)
-
-        try typesFile.parent().mkpath()
-        try tData.write(to: typesFile.url)
-        try pData.write(to: previewsFile.url)
-
-        Logger.info("💾 Cache written: types and previews.")
-
-        return (freshTypes, freshPreviews)
+        // PrefireGenerator supplies the same sorted, immutable inputs to both parsers.
+        let dir = Path.cachesDir(sourcePath: sources.first?.0 ?? .current, basePath: cacheBasePath)
+        let key = "\(version)-v4-\(fingerprint(for: sources))"
+        let types = try await cached(at: dir + "\(key).types.json", generate: parseTypes)
+        let previews = try await cached(at: dir + "\(key)-\(defaultEnabled).previews.json", generate: parsePreviews)
+        return (types, previews)
     }
 
-    private func fingerprint(for sources: [Path], extra: String) -> String {
-        var hasher = SHA256()
-        for file in sources.sorted(by: { $0.string < $1.string }) {
-            hasher.update(data: Data(file.string.utf8))
-            hasher.update(with: file.lastModification ?? .distantPast)
+    private func cached<Value: Codable>(at file: Path, generate: () async throws -> Value) async throws -> Value {
+        if file.exists {
+            do {
+                let value = try JSONDecoder().decode(Value.self, from: Data(contentsOf: file.url))
+                Logger.info("✅ Loaded from cache: \(file.lastComponent)")
+                return value
+            } catch {
+                Logger.warning("⚠️ Failed to read \(file.lastComponent): \(error)")
+            }
         }
-        hasher.update(data: Data(extra.utf8))
+
+        let value = try await generate()
+        try file.parent().mkpath()
+        try JSONEncoder().encode(value).write(to: file.url, options: .atomic)
+        return value
+    }
+
+    private func fingerprint(for sources: [(Path, String)]) -> String {
+        var hasher = SHA256()
+        for (path, contents) in sources {
+            // Hash the bytes already read for parsing, even if an edit preserved the mtime.
+            hasher.update(field: path.string)
+            hasher.update(field: contents)
+        }
         return hasher.finalize().hexString
     }
 }
 
-// MARK: - Extensions
-
 private extension SHA256 {
-    mutating func update(with date: Date) {
-        withUnsafeBytes(of: date.timeIntervalSince1970.bitPattern) {
-            update(data: Data($0))
-        }
+    mutating func update(field: String) {
+        let bytes = field.utf8
+        withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { update(bufferPointer: $0) }
+        update(data: Data(bytes))
     }
 }
 
@@ -113,10 +83,6 @@ extension Path {
         let dir = root + sourcePath.absolute().sha256prefix(8)
         if createIfMissing, !dir.exists { try? dir.mkpath() }
         return dir
-    }
-
-    fileprivate var lastModification: Date? {
-        (try? FileManager.default.attributesOfItem(atPath: string)[.modificationDate]) as? Date
     }
 
     fileprivate func sha256prefix(_ length: Int) -> String {

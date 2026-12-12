@@ -8,6 +8,7 @@ final class PrefireCacheManagerTests: XCTestCase {
     func testCacheManagerPersistsAndReloads() async throws {
         let tmp = Path("/tmp/cache_test/\(UUID().uuidString)")
         try tmp.mkpath()
+        defer { try? tmp.delete() }
 
         let file = tmp + "Example.swift"
         try file.write("""
@@ -17,7 +18,6 @@ final class PrefireCacheManagerTests: XCTestCase {
         }
         """)
 
-        let template = "ABC"
         let manager = PrefireCacheManager(version: "test-1", cacheBasePath: tmp)
 
         var parsed = false
@@ -25,8 +25,8 @@ final class PrefireCacheManagerTests: XCTestCase {
 
         // First parse (generates cache)
         let (firstTypes, firstPreviews) = try await manager.loadOrGenerate(
-            sources: [file],
-            template: template,
+            sources: [(file, try file.read(.utf8))],
+            defaultEnabled: true,
             parseTypes: {
                 parsed = true
                 return [ParsedType(name: "Example", kind: .struct)]
@@ -46,8 +46,8 @@ final class PrefireCacheManagerTests: XCTestCase {
 
         // Second parse (should use cache)
         let (cachedTypes, cachedPreviews) = try await manager.loadOrGenerate(
-            sources: [file],
-            template: template,
+            sources: [(file, try file.read(.utf8))],
+            defaultEnabled: true,
             parseTypes: {
                 XCTFail("Should not re-parse types if cache is valid")
                 return []
@@ -62,21 +62,46 @@ final class PrefireCacheManagerTests: XCTestCase {
         XCTAssertEqual(cachedTypes, firstTypes)
         XCTAssertEqual(cachedTypes.first?.name, "Example")
 
-        // Touch the file (simulate source change)
-        try file.write(try file.read(), encoding: .utf8)
+        let (_, disabled) = try await manager.loadOrGenerate(
+            sources: [(file, try file.read(.utf8))],
+            defaultEnabled: false,
+            parseTypes: {
+                XCTFail("Preview inclusion does not affect types")
+                return []
+            },
+            parsePreviews: {
+                PreviewLoader.previewModels(from: try file.read(.utf8), filename: "Example", defaultEnabled: false) ?? [:]
+            }
+        )
+        XCTAssertTrue(disabled.isEmpty)
+
+        let (restoredTypes, restoredPreviews) = try await manager.loadOrGenerate(
+            sources: [(file, try file.read(.utf8))],
+            defaultEnabled: true,
+            parseTypes: {
+                XCTFail("Should reuse types after restoring the setting")
+                return []
+            },
+            parsePreviews: {
+                XCTFail("Should reuse previews after restoring the setting")
+                return [:]
+            }
+        )
+        XCTAssertEqual(restoredTypes, firstTypes)
+        XCTAssertEqual(restoredPreviews, firstPreviews)
+
+        let stamp = try XCTUnwrap(file.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        try file.write(#"#Preview { Text("Updated") }"#)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: file.string)
 
         let (updatedTypes, updatedPreviews) = try await manager.loadOrGenerate(
-            sources: [file],
-            template: template,
+            sources: [(file, try file.read(.utf8))],
+            defaultEnabled: true,
             parseTypes: {
                 []
             },
             parsePreviews: {
-                PreviewLoader.previewModels(from: """
-                #Preview {
-                    Text("Updated")
-                }
-                """, filename: "Example", defaultEnabled: true) ?? [:]
+                PreviewLoader.previewModels(from: try file.read(.utf8), filename: "Example", defaultEnabled: true) ?? [:]
             }
         )
 

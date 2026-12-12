@@ -45,6 +45,7 @@ enum GeneratePlaybookCommand {
     }
 
     static func run(_ options: GeneratedPlaybookOptions) async throws {
+        if try PluginInputs.report(sources: options.sources, template: options.template) { return }
         try await PrefireGenerator.generate(
             version: Prefire.Version.value,
             sources: options.sources,
