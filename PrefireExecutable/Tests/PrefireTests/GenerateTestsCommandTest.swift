@@ -22,6 +22,27 @@ class GenerateTestsCommandTests: XCTestCase {
         )
     }
 
+    func testCompilerInputsWhenTemplateAndSourceCountChange() throws {
+        let root = Path(NSTemporaryDirectory()) + UUID().uuidString
+        try root.mkpath()
+        defer { try? root.delete() }
+        let files = try ["First", "Second", "Third"].map { name in
+            let file = root + "\(name).swift"
+            try file.write("func test_\(name)() {}")
+            return file
+        }
+        let first = root + "PrefireTests_0.generated.swift"
+        let second = root + "PrefireTests_1.generated.swift"
+        try GenerateTestsCommand.writeCompilerInputs(files: Array(files.prefix(2)), root: root, count: 2, custom: true)
+        XCTAssertEqual(try first.read(.utf8), "func test_First() {}")
+        XCTAssertEqual(try second.read(.utf8), "func test_Second() {}")
+
+        try GenerateTestsCommand.writeCompilerInputs(files: files, root: root, count: 2, custom: false)
+        XCTAssertEqual(try first.read(.utf8), "func test_First() {}\nfunc test_Second() {}\nfunc test_Third() {}")
+        XCTAssertEqual(try second.read(.utf8), "")
+        XCTAssertThrowsError(try GenerateTestsCommand.writeCompilerInputs(files: files, root: root, count: 2, custom: true))
+    }
+
     func test_makeArguments_sources() async {
         options.sources = ["some/sources"]
         let expectedArguments = [

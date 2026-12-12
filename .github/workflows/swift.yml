@@ -97,3 +97,8 @@ jobs:
 
       - name: Run PrefireExecutable Tests
         run: make test
+
+      - name: Verify incremental generation with the packaged CLI and SwiftPM
+        run: |
+          PrefireExecutable/IntegrationTests/preview-cache.sh cli
+          PrefireExecutable/IntegrationTests/preview-cache.sh swiftpm

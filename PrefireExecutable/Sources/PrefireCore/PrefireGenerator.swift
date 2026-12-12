@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import PathKit
 
@@ -14,33 +15,45 @@ public enum PrefireGenerator {
         cacheDir: Path? = nil,
         useGroupedSnapshots: Bool
     ) async throws {
+        _ = try await generateFiles(
+            version: version,
+            sources: sources,
+            output: output,
+            arguments: arguments,
+            inlineTemplate: inlineTemplate,
+            defaultEnabled: defaultEnabled,
+            cacheDir: cacheDir,
+            useGroupedSnapshots: useGroupedSnapshots
+        )
+    }
+
+    package static func generateFiles(
+        version: String,
+        sources: [Path],
+        output: Path,
+        arguments: [String: NSObject],
+        inlineTemplate: String,
+        defaultEnabled: Bool,
+        cacheDir: Path? = nil,
+        useGroupedSnapshots: Bool,
+        owner: String = ""
+    ) async throws -> [Path] {
         startTime = Date()
 
-        var discovered: Set<Path> = []
-        try sources.forEach { path in
-            if path.isDirectory {
-                discovered.formUnion(try path.recursiveChildren().filter { $0.extension == "swift" })
-            } else if path.extension == "swift" {
-                discovered.insert(path)
-            }
-        }
-
-        guard !discovered.isEmpty else {
+        let swiftFiles = try sourceFiles(in: sources)
+        let outputs = GeneratedTestOutputs(pattern: output, owner: owner)
+        guard !swiftFiles.isEmpty else {
+            try outputs?.reconcile([:])
             Logger.info("No Swift sources found to process.")
-            return
+            return []
         }
 
-        // Sorted so the order of the generated declarations does not depend on set iteration order.
-        let swiftFiles = discovered.sorted { $0.string < $1.string }
         let fileContents: [(Path, String)] = try swiftFiles.map { ($0, try $0.read(.utf8)) }
-
-        // If use grouped is false, we geneate one file per tests
-        // and use the template as output replacing the "{PREVIEW_FILE_NAME}" with the name of the file
 
         let manager = PrefireCacheManager(version: version, cacheBasePath: cacheDir)
         let (types, previews) = try await manager.loadOrGenerate(
-            sources: fileContents.map { $0.0 },
-            template: inlineTemplate,
+            sources: fileContents,
+            defaultEnabled: defaultEnabled,
             parseTypes: {
                 Logger.info("🧩 Parsing Swift files...")
                 return TypeScanner.merge(fileContents.map { TypeScanner.scan(contents: $0.1) })
@@ -73,6 +86,7 @@ public enum PrefireGenerator {
 
         let context = StencilContext(graph: TypeGraph(types: types))
 
+        let generated: [Path]
         if useGroupedSnapshots {
             // Generate one file with all previews
             var arguments = arguments
@@ -81,28 +95,46 @@ public enum PrefireGenerator {
             // For grouped snapshots, replace {PREVIEW_FILE_NAME} with "Preview" to maintain current class name
             let customizedTemplate = inlineTemplate.replacingOccurrences(of: "{PREVIEW_FILE_NAME}", with: "Preview")
             
-            try renderAndWrite(context: context, inlineTemplate: customizedTemplate, output: output, arguments: arguments)
+            let data = try renderAndWrite(context: context, inlineTemplate: customizedTemplate, output: output, arguments: arguments)
+            generated = [output]
+            try outputs?.reconcile(["Preview": Data(SHA256.hash(data: data))])
         } else {
             // Generate one file per source file containing previews
-            try generateUngroupedFiles(
+            let files = try generateUngroupedFiles(
                 previewModels: previewModels,
                 context: context,
                 inlineTemplate: inlineTemplate,
                 output: output,
                 arguments: arguments
             )
+            generated = files.keys.sorted().map { replacePreviewFileName(in: output, with: $0) }
+            try outputs?.reconcile(files)
         }
 
         Logger.info("✅ Generation completed in \(startTime.distance(to: Date()).formatted())")
+        return generated
     }
     
+    package static func sourceFiles(in sources: [Path]) throws -> [Path] {
+        var discovered: Set<Path> = []
+        for path in sources {
+            if path.isDirectory {
+                discovered.formUnion(try path.recursiveChildren().filter { $0.extension == "swift" })
+            } else if path.extension == "swift" {
+                discovered.insert(path)
+            }
+        }
+        return discovered.sorted { $0.string < $1.string }
+    }
+
     private static func generateUngroupedFiles(
         previewModels: [[String: Any?]],
         context: StencilContext,
         inlineTemplate: String,
         output: Path,
         arguments: [String: NSObject]
-    ) throws {
+    ) throws -> [String: Data] {
+        var files: [String: Data] = [:]
         // Group preview models by their source file name
         let groupedByFile = Dictionary(grouping: previewModels) { previewModel -> String in
             return previewModel["sourceFileName"] as? String ?? "Unknown"
@@ -133,13 +165,15 @@ public enum PrefireGenerator {
             let customizedTemplate = inlineTemplate.replacingOccurrences(of: "{PREVIEW_FILE_NAME}", with: fileName)
             
             Logger.info("🖋 Rendering template for \(fileName)...")
-            try renderAndWrite(
+            let data = try renderAndWrite(
                 context: context,
                 inlineTemplate: customizedTemplate,
                 output: outputPath,
                 arguments: fileArguments
             )
+            files[fileName] = Data(SHA256.hash(data: data))
         }
+        return files
     }
     
     private static func extractFileNameFromKey(_ key: String) -> String {
@@ -166,26 +200,66 @@ public enum PrefireGenerator {
         inlineTemplate: String,
         output: Path,
         arguments: [String: NSObject]
-    ) throws {
+    ) throws -> Data {
         Logger.info("🖋 Rendering template...")
         let rendered = try TemplateRenderer.render(
             template: inlineTemplate,
             context: context.dictionary(arguments: arguments)
         )
 
-        if output.exists, (try? output.read()) == Data(rendered.utf8) {
+        let data = Data(rendered.utf8)
+        if output.exists, (try? output.read()) == data {
             Logger.info("✅ Output unchanged, keeping file: \(output)")
-            return
+            return data
         }
 
         Logger.info("💾 Writing to file: \(output)")
         try output.parent().mkpath()
         try output.write(rendered)
+        return data
     }
 }
 
 private extension Path {
     var lastComponentWithoutExtension: String {
         self.lastComponent.components(separatedBy: ".").dropLast().joined(separator: ".")
+    }
+}
+
+/// Ownership must survive a parse-cache purge. Store only source basenames and
+/// reconstruct paths from the current invocation, never from a saved absolute path.
+private struct GeneratedTestOutputs {
+    let pattern: Path
+    let manifest: Path
+
+    init?(pattern: Path, owner: String) {
+        let template = "{PREVIEW_FILE_NAME}Tests.generated.swift"
+        guard [template, "PreviewTests.generated.swift"].contains(pattern.lastComponent) else { return nil }
+        self.pattern = pattern.parent().absolute() + template
+        var root = self.pattern.parent()
+        while root.string.contains("{PREVIEW_FILE_NAME}") { root = root.parent() }
+        let identity = self.pattern.string + "\0" + owner
+        let key = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        manifest = root + ".prefire-outputs-\(key).json"
+    }
+
+    func reconcile(_ current: [String: Data]) throws {
+        let previous = manifest.exists
+            ? try JSONDecoder().decode([String: Data].self, from: Data(contentsOf: manifest.url))
+            : [:]
+        guard previous != current else { return }
+
+        for (name, digest) in previous where current[name] == nil {
+            guard !name.contains("/"), !["", ".", ".."].contains(name) else { continue }
+            let file = Path(pattern.string.replacingOccurrences(of: "{PREVIEW_FILE_NAME}", with: name))
+            guard file.exists, !file.isSymlink else { continue }
+            let root = manifest.parent().url.resolvingSymlinksInPath().path
+            guard file.url.resolvingSymlinksInPath().path.hasPrefix(root + "/") else { continue }
+            let data = try Data(contentsOf: file.url)
+            guard Data(SHA256.hash(data: data)) == digest else { continue }
+            try file.delete()
+        }
+
+        try JSONEncoder().encode(current).write(to: manifest.url, options: .atomic)
     }
 }

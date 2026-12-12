@@ -22,12 +22,19 @@ struct PrefirePlaybookPlugin: BuildToolPlugin {
         let sources = (target as? SwiftSourceModuleTarget)?.sourceFiles.filter { $0.type == .source }.map(\.url.path)
         arguments.append(contentsOf: sources ?? [targetPath])
 
+        let configFiles = [URL(filePath: targetPath), context.package.directoryURL]
+            .map { $0.appending(path: ".prefire.yml") }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        let environment = ["PACKAGE_DIR": context.package.directoryURL.path(percentEncoded: false)]
+        let inputs = try pluginInputs(executable: executable, arguments: arguments, environment: environment)
         return [
-            .prebuildCommand(
+            .buildCommand(
                 displayName: "Running Prefire",
                 executable: executable,
                 arguments: arguments,
-                outputFilesDirectory: outputPath
+                environment: environment,
+                inputFiles: inputs.files + configFiles,
+                outputFiles: [outputPath.appending(path: "PreviewModels.generated.swift")]
             ),
         ]
     }
@@ -67,3 +74,30 @@ struct PrefirePlaybookPlugin: BuildToolPlugin {
         }
     }
 #endif
+
+private struct PluginInputs: Decodable {
+    let sources: [String]
+    let templates: [String]
+
+    var files: [URL] {
+        (sources + templates).map { URL(filePath: $0) }
+    }
+}
+
+private func pluginInputs(executable: URL, arguments: [String], environment: [String: String]) throws -> PluginInputs {
+    let process = Process()
+    process.executableURL = executable
+    process.arguments = arguments.filter { $0 != "--verbose" }
+    process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, value in value }
+    process.environment?["PREFIRE_PRINT_INPUTS"] = "1"
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    try process.run()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else {
+        throw NSError(domain: "Prefire", code: Int(process.terminationStatus),
+                      userInfo: [NSLocalizedDescriptionKey: "Failed to resolve Prefire build inputs"])
+    }
+    return try JSONDecoder().decode(PluginInputs.self, from: data)
+}

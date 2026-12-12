@@ -25,6 +25,9 @@ extension Prefire {
         var verbose = false
 
         func run() async throws {
+            if ProcessInfo.processInfo.environment["PREFIRE_PRINT_INPUTS"] == "1" {
+                Logger.output = .standardError
+            }
             Logger.level = verbose ? .verbose : .warnings
             let config = Config.load(from: config, testTargetPath: nil, env: ProcessInfo.processInfo.environment)
 

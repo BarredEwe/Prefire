@@ -97,7 +97,8 @@ enum GenerateTestsCommand {
     }
 
     static func run(_ options: GeneratedTestsOptions) async throws {
-        try await PrefireGenerator.generate(
+        if try PluginInputs.report(sources: options.sources, template: options.template) { return }
+        let files = try await PrefireGenerator.generateFiles(
             version: Prefire.Version.value,
             sources: options.sources,
             output: options.output + (options.useGroupedSnapshots ? Constants.snapshotFileName : Constants.snapshotFileTemplated),
@@ -105,8 +106,40 @@ enum GenerateTestsCommand {
             inlineTemplate: try options.template?.read(.utf8) ?? EmbeddedTemplates.previewTests,
             defaultEnabled: options.prefireEnabledMarker,
             cacheDir: options.cacheBasePath,
-            useGroupedSnapshots: options.useGroupedSnapshots
+            useGroupedSnapshots: options.useGroupedSnapshots,
+            owner: options.testTarget ?? options.target ?? ""
         )
+
+        // A SwiftPM build command must declare its outputs before filtering previews.
+        // Keep custom templates in separate files so file-private declarations remain private.
+        let env = ProcessInfo.processInfo.environment
+        if let directory = env["PREFIRE_SWIFTPM_TESTS"],
+           let count = env["PREFIRE_SWIFTPM_FILE_COUNT"].flatMap(Int.init) {
+            try writeCompilerInputs(files: files, root: Path(directory), count: count, custom: options.template != nil)
+        }
+    }
+
+    static func writeCompilerInputs(files: [Path], root: Path, count: Int, custom: Bool) throws {
+        try root.mkpath()
+        guard count > 0, !custom || files.count <= count else {
+            throw CocoaError(.fileWriteInvalidFileName, userInfo: [
+                NSLocalizedDescriptionKey: "More test files than declared by the SwiftPM build plan."
+            ])
+        }
+        for index in 0..<count {
+            let output = root + "PrefireTests_\(index).generated.swift"
+            let data: Data
+            if !custom {
+                // All built-in helpers belong to their test class. The compiled roster
+                // stays complete even when a YAML edit adds sources to a cached plan.
+                data = index == 0 ? try Data(files.map { try $0.read(.utf8) }.joined(separator: "\n").utf8) : Data()
+            } else {
+                data = index < files.count ? try Data(contentsOf: files[index].url) : Data()
+            }
+            if !output.exists || (try? output.read()) != data {
+                try data.write(to: output.url, options: .atomic)
+            }
+        }
     }
 
     static func makeArguments(for options: GeneratedTestsOptions) async -> [String: NSObject] {
