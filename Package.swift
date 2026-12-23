@@ -28,11 +28,13 @@ let package = Package(
     targets: [
         .target(
             name: "PrefireVoiceOver",
-            dependencies: ["Prefire"]
+            dependencies: ["Prefire"],
+            resources: [.copy("PrivacyInfo.xcprivacy")]
         ),
         .target(
             name: "Prefire",
-            dependencies: []
+            dependencies: [],
+            resources: [.copy("PrivacyInfo.xcprivacy")]
         ),
         .executableTarget(
             name: "PrefireCLI",
