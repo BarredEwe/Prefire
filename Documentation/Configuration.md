@@ -145,12 +145,12 @@ The existing `Trip` references demonstrate accessibility problems, not a recomme
 
 ### 🧭 Reading a failing test
 
-**Image mismatch.** Open **Compare** in the failure message to inspect the two images offline. Drag the divider or use the arrow keys. Select **Reference** or **Actual** to see either image in full. Check the pixel dimensions below the images for changes in simulator size.
+**Image mismatch in Xcode.** Open the Report navigator (⌘9), select **Tests** and double-click the failed test. In **Activities**, expand **Compare** and select its PNG. The preview shows the reference on the left and the actual image on the right, at the same scale. The full-size images and pixel difference are under **Attached Failure Diff**.
+
+**Interactive comparison.** Open the **Compare** link in the failure message. Drag the divider or use the arrow keys. Select **Reference** or **Actual** to see either image in full. The test console prints direct links to both PNGs.
 
 ```text
 Compare     file:///…/PreviewTests.generated/AuthView.2.png.html
-Reference   file:///…/__Snapshots__/PreviewTests.generated/AuthView.2.png
-Actual      file:///…/PreviewTests.generated/AuthView.2.png
 ```
 
 The generated tests use the exact paths SnapshotTesting supplies for a visual mismatch. A diff tool set via `withSnapshotTesting(diffTool:)` takes precedence. VoiceOver transcripts and accessibility assertions keep their own diagnostics.

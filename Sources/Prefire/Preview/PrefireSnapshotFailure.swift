@@ -9,13 +9,19 @@ public enum PrefireSnapshotFailure {
         do {
             let original = try Data(contentsOf: before)
             let result = try Data(contentsOf: after)
+            #if canImport(XCTest) && !os(watchOS)
+            if let png = preview(original: original, result: result) {
+                XCTContext.runActivity(named: "Compare \(before.lastPathComponent)") { activity in
+                    let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+                    attachment.name = "Compare \(before.lastPathComponent)"
+                    activity.add(attachment)
+                }
+            }
+            #endif
+            print("Reference   \(before.absoluteString)\nActual      \(after.absoluteString)")
             let html = page(name: before.lastPathComponent, original: original, result: result)
             try html.write(to: report, atomically: true, encoding: .utf8)
-            return """
-            Compare     \(report.absoluteString)
-            Reference   \(before.absoluteString)
-            Actual      \(after.absoluteString)
-            """
+            return "Compare     \(report.absoluteString)"
         } catch {
             return "Prefire could not create the comparison: \(error.localizedDescription)"
         }
@@ -107,3 +113,61 @@ public enum PrefireSnapshotFailure {
         """#
     }
 }
+
+#if canImport(XCTest) && !os(watchOS)
+import CoreText
+import ImageIO
+import XCTest
+
+extension PrefireSnapshotFailure {
+    /// Use one scale so a change of device size remains visible. Keep the full-size
+    /// originals in SnapshotTesting's existing attachments.
+    static func preview(original: Data, result: Data) -> Data? {
+        func decode(_ data: Data) -> CGImage? {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        }
+        guard let left = decode(original), let right = decode(result) else { return nil }
+        let width = CGFloat(max(left.width, right.width))
+        let height = CGFloat(max(left.height, right.height))
+        let scale = min(1, 1080 / width, 1920 / height)
+        let column = max(440, ceil(width * scale))
+        let size = CGSize(width: 2 * column + 72, height: ceil(height * scale) + 108)
+        guard let canvas = CGContext(
+            data: nil, width: Int(size.width), height: Int(size.height),
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return nil }
+        canvas.setFillColor(red: 0.075, green: 0.085, blue: 0.11, alpha: 1)
+        canvas.fill(CGRect(origin: .zero, size: size))
+        canvas.interpolationQuality = .high
+
+        func label(_ text: String, x: CGFloat, font: String, points: CGFloat, color: CGColor) {
+            let string = NSAttributedString(string: text, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName(font as CFString, points, nil),
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
+            ])
+            canvas.textPosition = CGPoint(x: x, y: size.height - 54)
+            CTLineDraw(CTLineCreateWithAttributedString(string), canvas)
+        }
+        for (index, image) in [left, right].enumerated() {
+            let x = 24 + CGFloat(index) * (column + 24)
+            let accent = CGColor(red: 1, green: 0.61, blue: 0.46, alpha: 1)
+            label(index == 0 ? "Reference" : "Actual", x: x, font: "HelveticaNeue-Bold",
+                  points: 30, color: index == 0 ? CGColor(gray: 1, alpha: 1) : accent)
+            label("\(image.width) × \(image.height) px", x: x + column - 182, font: "Menlo",
+                  points: 19, color: CGColor(gray: 0.8, alpha: 1))
+            let w = CGFloat(image.width) * scale
+            let h = CGFloat(image.height) * scale
+            canvas.draw(image, in: CGRect(x: x + (column - width * scale) / 2, y: size.height - 84 - h, width: w, height: h))
+        }
+        let data = NSMutableData()
+        guard let image = canvas.makeImage(),
+              let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
+}
+#endif

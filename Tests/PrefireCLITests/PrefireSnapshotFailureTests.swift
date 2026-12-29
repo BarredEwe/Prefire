@@ -1,4 +1,5 @@
-import Prefire
+@testable import Prefire
+import ImageIO
 import XCTest
 
 final class PrefireSnapshotFailureTests: XCTestCase {
@@ -14,9 +15,7 @@ final class PrefireSnapshotFailureTests: XCTestCase {
         try Data("after".utf8).write(to: actual)
         let message = PrefireSnapshotFailure.comparison(reference: reference.path, actual: actual.path)
         let report = actual.appendingPathExtension("html")
-        for url in [reference, actual, report] {
-            XCTAssertTrue(message.contains(url.absoluteString))
-        }
+        XCTAssertEqual(message, "Compare     \(report.absoluteString)")
         try FileManager.default.removeItem(at: actual)
         try FileManager.default.removeItem(at: reference)
         let html = try String(contentsOf: report, encoding: .utf8)
@@ -24,6 +23,28 @@ final class PrefireSnapshotFailureTests: XCTestCase {
         XCTAssertTrue(html.contains("base64,YmVmb3Jl"))
         XCTAssertTrue(html.contains("base64,YWZ0ZXI="))
         XCTAssertFalse(html.contains(root.path))
+    }
+
+    func testPreviewPreservesSharedScaleAndLimitsLargeSnapshots() throws {
+        func png(width: Int, height: Int) throws -> Data {
+            let context = try XCTUnwrap(CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
+            let data = NSMutableData()
+            let output = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+            CGImageDestinationAddImage(output, try XCTUnwrap(context.makeImage()), nil)
+            XCTAssertTrue(CGImageDestinationFinalize(output))
+            return data as Data
+        }
+        let left = try png(width: 2160, height: 20)
+        let right = try png(width: 300, height: 400)
+        let pngData = try XCTUnwrap(PrefireSnapshotFailure.preview(original: left, result: right))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(pngData as CFData, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(image.width, 2232)
+        XCTAssertEqual(image.height, 308)
+        XCTAssertNil(PrefireSnapshotFailure.preview(original: left, result: Data()))
     }
 
     func testMissingInputDoesNotAdvertiseReport() {
