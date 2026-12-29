@@ -39,11 +39,21 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(try call(server(), #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope"}}"#)["error"]?["code"], -32602)
     }
 
+    func test_lintReturnsStructuredResultsWithoutRendering() throws {
+        let handler = FakeToolHandler()
+        let response = try call(server(handler), #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lint_previews","arguments":{"changed":true}}}"#)
+        XCTAssertEqual(response["result"]?["structuredContent"]?["diagnostics"], .array([]))
+        XCTAssertEqual(response["result"]?["isError"], false)
+        XCTAssertTrue(handler.requests.value.isEmpty)
+        let bad = try call(server(handler), #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lint_previews","arguments":{"changed":"yes"}}}"#)
+        XCTAssertEqual(bad["result"]?["isError"], true)
+    }
+
     func test_toolsList() throws {
         let response = try call(server(), #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
 
         guard case let .array(tools) = response["result"]?["tools"] else { return XCTFail("No tools") }
-        XCTAssertEqual(tools.compactMap { $0["name"]?.stringValue }, ["list_previews", "render_previews", "build_board"])
+        XCTAssertEqual(tools.compactMap { $0["name"]?.stringValue }, ["list_previews", "lint_previews", "render_previews", "build_board"])
         XCTAssertTrue(tools.allSatisfy { $0["inputSchema"]?["type"] == "object" })
     }
 
@@ -101,6 +111,8 @@ final class MCPServerTests: XCTestCase {
 private final class FakeToolHandler: MCPToolHandling, @unchecked Sendable {
     let requests = Box<[RenderRequest]>([])
     var error: Error?
+
+    func lintPreviews(changed: Bool) throws -> [PreviewDiagnostic] { [] }
 
     func listPreviews() throws -> [PreviewEntry] {
         [PreviewEntry(name: "Button", kind: .macro, file: "/App/Button.swift", line: 3, testClass: "PreviewTests", testMethod: "test_Button_Preview", isScreen: false)]

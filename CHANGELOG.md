@@ -1,5 +1,10 @@
 # Changelog
 
+## 6.7.0
+
+- Check SwiftUI preview references and duplicate generated test methods with `prefire lint`, `--changed` and `--format json`.
+- Use the new `lint_previews` MCP tool without a render scheme and the official `prefire` skill for snapshot fixtures.
+
 ## 6.6.4
 
 - Prefire and PrefireVoiceOver now include SwiftPM privacy manifests declaring `systemUptime` for local timers and timeouts (reason `35F9.1`). Snapshot and VoiceOver wait behavior is unchanged.

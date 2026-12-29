@@ -121,6 +121,7 @@ SHA-256 into `server.json`, which the release workflow publishes.
 
 | Tool              | Arguments                                                                                         | Returns                                                                                  |
 | ----------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `lint_previews` | `changed` (optional Boolean, default false) | JSON diagnostics and `structuredContent.diagnostics`. No build or scheme required. |
 | `list_previews`   | —                                                                                                 | The previews: name, kind, file, line, and whether it is a screen.                       |
 | `render_previews` | `previews`, `devices`, `color_scheme`, `dynamic_type`, `max_images` (default 6)                  | A JSON summary with the path of every image, then up to `max_images` images.            |
 | `build_board`     | `embed_images`                                                                                    | Path of the board of the last render.                                                    |
@@ -130,7 +131,7 @@ see [How a render runs](#how-a-render-runs). Raise the tool timeout of your
 client if it gives up sooner (Claude Code: `MCP_TOOL_TIMEOUT`, in milliseconds). Ask for the
 previews you need rather than all of them: with `test_target` set, only their tests run.
 
-The Claude Code plugin adds the `swiftui-preview` skill: Claude lists the previews, renders the ones
+The Claude Code plugin includes the [Prefire skill](../claude-code-plugin/skills/prefire/SKILL.md) for writing and linting snapshot fixtures. With the `swiftui-preview` skill, Claude lists the previews, renders the ones
 it changed on a few devices and in dark mode, and reads the errors, before it calls a UI change done.
 
 ### `prefire board`
@@ -195,3 +196,43 @@ the render runs `xcodebuild test` as before.
   its type name or by those names.
 - macOS previews are rendered too, with the color scheme and Dynamic Type asked for; `--device`
   applies to iOS and tvOS.
+
+## Linting previews
+
+From the project root, run `prefire lint`. It reads `test_configuration.sources` from
+`.prefire.yml` or scans the project directory when no roots are configured. Pass
+`--config path/to/.prefire.yml` or repeat `--source` to replace the roots with files or directories.
+With an explicit config, Git and relative configuration paths use its directory even when
+the MCP client starts elsewhere. Explicit `--source` paths use the launch directory.
+No Xcode build, simulator, test generation or baseline recording is involved.
+
+```sh
+prefire lint --source Features --source Shared
+prefire lint --changed
+prefire lint --format json
+```
+
+Text diagnostics use Xcode's file, line and column format. JSON is an array of objects with
+`file`, `line`, `column`, `severity`, `rule` and `message`. A clean check prints `[]` in JSON
+and exits 0. Findings exit 1. Treat invocation and I/O errors on stderr as failures too.
+MCP returns findings as data. Check `structuredContent.diagnostics` even if `isError` is false.
+
+- `inaccessible-symbol` flags references to top-level private or fileprivate declarations in
+  the same file. Generated code lives in another file. Keep fixtures inside the preview
+  or give shared helpers appropriate test visibility.
+- `duplicate-preview-key` reports files with the same base name. Rename one file so
+  the generator can keep both previews even if their display names already differ.
+- `duplicate-test` flags names like “Sign in” and “Sign-in” that both generate
+  `test_Signin_Preview` in one test class. It respects grouping and skips custom test templates.
+
+Only selected `#Preview` macros are checked, following the generator's `preview_default_enabled`,
+`.prefireEnabled()` and `.prefireIgnored()` rules. SwiftSyntax cannot resolve overloads,
+all nested scopes, active compilation conditions or module membership. Check imports and
+`PreviewProvider` types in a build. Lint runs only when requested.
+
+`--changed` reports staged, unstaged and untracked Swift files in the current Git working tree.
+Cross-file checks still read preview names from unchanged files. Use the full scan on a clean CI checkout.
+
+The Claude Code plugin ships both skills. For Codex, copy the
+[`prefire` directory](../claude-code-plugin/skills/prefire) into your project's
+`.agents/skills/` and invoke `$prefire` to review SwiftUI snapshot fixtures.

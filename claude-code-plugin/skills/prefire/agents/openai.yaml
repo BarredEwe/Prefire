@@ -1,0 +1,4 @@
+interface:
+  display_name: "Prefire"
+  short_description: "Write and lint SwiftUI previews for snapshot tests"
+  default_prompt: "Use $prefire to check my SwiftUI previews before generating snapshot tests."

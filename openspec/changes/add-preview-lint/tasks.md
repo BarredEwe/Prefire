@@ -1,0 +1,5 @@
+- [x] Implement CLI and shared diagnostics
+- [x] Wire MCP and skill
+- [x] Verify and document 6.7.0
+- [x] Review independently, fix confirmed issues and rerun checks
+- [ ] Publish 6.7.0 and verify release assets

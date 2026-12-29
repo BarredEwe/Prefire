@@ -4,6 +4,7 @@ import Foundation
 public protocol MCPToolHandling: Sendable {
     /// Previews in the sources, in source order.
     func listPreviews() throws -> [PreviewEntry]
+    func lintPreviews(changed: Bool) throws -> [PreviewDiagnostic]
     /// Builds and runs the snapshot tests to render `request`.
     func render(_ request: RenderRequest) throws -> RenderResult
     /// Writes the board of the last render.
@@ -14,8 +15,15 @@ public protocol MCPToolHandling: Sendable {
 public struct RenderToolHandler: MCPToolHandling {
     public var service: RenderService
 
-    public init(service: RenderService) {
+    public var lintConfiguration: PreviewLintConfiguration
+
+    public init(service: RenderService, lintConfiguration: PreviewLintConfiguration) {
+        self.lintConfiguration = lintConfiguration
         self.service = service
+    }
+
+    public func lintPreviews(changed: Bool) throws -> [PreviewDiagnostic] {
+        try PreviewLint.check(lintConfiguration, changed: changed)
     }
 
     public func listPreviews() throws -> [PreviewEntry] {
@@ -23,7 +31,12 @@ public struct RenderToolHandler: MCPToolHandling {
     }
 
     public func render(_ request: RenderRequest) throws -> RenderResult {
-        try service.render(request)
+        guard !service.configuration.scheme.isEmpty else {
+            throw NSError(domain: "Prefire", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Set --scheme or render_configuration.scheme to render previews."
+            ])
+        }
+        return try service.render(request)
     }
 
     public func buildBoard(embedImages: Bool) throws -> URL {
@@ -124,6 +137,16 @@ public struct MCPServer: Sendable {
             switch name {
             case "list_previews":
                 return toolResult([.object(["type": "text", "text": .string(try json(handler.listPreviews()))])])
+            case "lint_previews":
+                guard case let .object(options) = arguments, options.keys.allSatisfy({ $0 == "changed" }),
+                      options["changed"] == nil || options["changed"]?.boolValue != nil else {
+                    return toolResult([["type": "text", "text": "Expected an optional Boolean changed."]], isError: true)
+                }
+                let diagnostics = try handler.lintPreviews(changed: options["changed"]?.boolValue ?? false)
+                let text = try json(diagnostics)
+                let values = try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
+                return ["content": [["type": "text", "text": .string(text)]],
+                        "structuredContent": ["diagnostics": values], "isError": false]
             case "render_previews":
                 return try renderPreviews(arguments: arguments)
             default:
@@ -200,6 +223,14 @@ public struct MCPServer: Sendable {
             "name": "list_previews",
             "description": "Lists the SwiftUI previews Prefire renders: name, kind, source file and line, and whether it is a screen.",
             "inputSchema": ["type": "object", "properties": [:]],
+        ],
+        [
+            "name": "lint_previews",
+            "description": "Check selected #Preview macros for file-private references and duplicate test methods without building.",
+            "inputSchema": [
+                "type": "object", "additionalProperties": false,
+                "properties": ["changed": ["type": "boolean", "description": "Only report files changed locally in Git."]]
+            ],
         ],
         [
             "name": "render_previews",

@@ -12,6 +12,7 @@ struct Prefire: AsyncParsableCommand {
             Tests.self,
             Render.self,
             Board.self,
+            Lint.self,
             MCP.self,
             Version.self
         ]

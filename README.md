@@ -298,6 +298,11 @@ prefire render "Sign in" --device "iPhone 16 Pro" --color-scheme dark
 prefire board
 ```
 
+Run [`prefire lint`](Documentation/AI.md#linting-previews) before building to check file-private
+references and duplicate snapshot test names. Use `prefire lint --changed` for local edits or
+`prefire lint --format json` for CI. The [Prefire skill](claude-code-plugin/skills/prefire/SKILL.md)
+guides agents through fixture design and verification.
+
 Add the MCP server to your agent, from the folder with `.prefire.yml`:
 
 | Agent | Install |
@@ -307,7 +312,7 @@ Add the MCP server to your agent, from the folder with `.prefire.yml`:
 | Codex | `codex mcp add prefire -- prefire mcp` |
 | VS Code | `code --add-mcp '{"name":"prefire","command":"prefire","args":["mcp"]}'` |
 
-An agent then calls `list_previews`, `render_previews` and `build_board`. Set the scheme to build in
+An agent then calls `lint_previews`, `list_previews`, `render_previews` and `build_board`. Set the scheme to build in
 `render_configuration` of `.prefire.yml`; see the [AI guide](Documentation/AI.md). Why not Xcode's own
 `RenderPreview`? Prefire needs no running Xcode, renders many previews in one build, on the devices,
 color scheme and Dynamic Type you ask for, and works in CI.
