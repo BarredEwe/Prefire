@@ -9,13 +9,13 @@
     "source": "github",
     "id": "529987661"
   },
-  "version": "6.6.4",
+  "version": "6.7.0",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/BarredEwe/Prefire/releases/download/6.6.4/prefire-mcp-6.6.4.mcpb",
-      "version": "6.6.4",
-      "fileSha256": "252e6b3f5dcaca61bc3b25cbd16163b297436397650f78e4c98c01cb33e51c30",
+      "identifier": "https://github.com/BarredEwe/Prefire/releases/download/6.7.0/prefire-mcp-6.7.0.mcpb",
+      "version": "6.7.0",
+      "fileSha256": "b6165bfe7d801fedd3fb7ca9332b79edd45b73e5796c452c7f86ee900e7e8726",
       "transport": {
         "type": "stdio"
       }
