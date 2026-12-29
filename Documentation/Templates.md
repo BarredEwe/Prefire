@@ -379,4 +379,5 @@ import SnapshotTesting
 - **Guard `previewsMacrosDict`.** An empty array will still produce a (broken) `for` block. Always wrap the macro loop in `{% if argument.previewsMacrosDict %}`.
 - **Cache invalidation.** `PrefireCacheManager` keys the cache on source content. When you change a template, delete `~/.prefire-cache/` to force a full re-render.
 - **`isScreen` is a `Bool` but Stencil may serialize it as `1`/`0`.** Compare with `{% if macroModel.isScreen == 1 %}` rather than `{% if macroModel.isScreen %}`, as in the default template.
+- **Image comparisons.** Wrap image verification in `withSnapshotTesting(diffTool:)` as in the default template. Pass the two paths to `PrefireSnapshotFailure.comparison(reference:actual:)`. Simulator diagnostics come from `session.prepareEnvironment()`. See [Reading a failing test](Configuration.md#-reading-a-failing-test).
 - **Stuck on a syntax error?** Run `prefire tests` once with the default template and look at the generated file — it's the fastest way to see which context keys actually have values for your project.

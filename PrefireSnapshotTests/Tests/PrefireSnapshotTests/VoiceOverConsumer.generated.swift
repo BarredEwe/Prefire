@@ -4,7 +4,7 @@
 import XCTest
 import SwiftUI
 import Prefire
-import SnapshotTesting
+@_spi(Internals) import SnapshotTesting
 #if os(iOS)
     import AccessibilitySnapshotParser
     import PrefireVoiceOver
@@ -74,6 +74,16 @@ import SnapshotTesting
         }
         #endif
 
+        let comparison = SnapshotTestingConfiguration.DiffTool { reference, actual in
+            PrefireSnapshotFailure.comparison(reference: reference, actual: actual)
+        }
+        let tool = SnapshotTestingConfiguration.current?.diffTool ?? comparison
+        return withSnapshotTesting(diffTool: tool) {
+            verifyImage(capture, record: record)
+        }
+    }
+
+    private func verifyImage(_ capture: PrefireSnapshotCapture, record: SnapshotTestingConfiguration.Record?) -> String? {
         switch capture.comparison {
         #if os(macOS)
         case let .view(size):

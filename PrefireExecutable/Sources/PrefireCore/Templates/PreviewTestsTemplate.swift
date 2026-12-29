@@ -15,7 +15,7 @@ import {{ import }}
 {% for import in argument.testableImports %}
 @testable import {{ import }}
 {% endfor %}
-import SnapshotTesting
+@_spi(Internals) import SnapshotTesting
 {% set voiceOverStrategies argument.voiceOverSnapshots|split:"|" %}
 {% if not argument.voiceOverSnapshots or ("image" in voiceOverStrategies) %}
 #if canImport(AccessibilitySnapshot) && (os(iOS) || os(tvOS))
@@ -171,6 +171,16 @@ import SnapshotTesting
         #endif
         {% endif %}
 
+        let comparison = SnapshotTestingConfiguration.DiffTool { reference, actual in
+            PrefireSnapshotFailure.comparison(reference: reference, actual: actual)
+        }
+        let tool = SnapshotTestingConfiguration.current?.diffTool ?? comparison
+        return withSnapshotTesting(diffTool: tool) {
+            verifyImage(capture, record: record)
+        }
+    }
+
+    private func verifyImage(_ capture: PrefireSnapshotCapture, record: SnapshotTestingConfiguration.Record?) -> String? {
         switch capture.comparison {
         #if os(macOS)
         case let .view(size):

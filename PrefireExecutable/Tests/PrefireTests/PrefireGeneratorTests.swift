@@ -550,6 +550,9 @@ final class PrefireGeneratorTests: XCTestCase {
         // A wait that timed out is reported by the library, so the template only compares.
         XCTAssertTrue(result.contains("for failure in session.failures(of: prefireSnapshot, verify: verify)"))
         // iOS/tvOS compare the image captured where the preview settled, rendering it again would start it over.
+        XCTAssertTrue(result.contains("SnapshotTestingConfiguration.current?.diffTool ?? comparison"))
+        XCTAssertTrue(result.contains("PrefireSnapshotFailure.comparison(reference: reference, actual: actual)"))
+        XCTAssertTrue(result.contains("return withSnapshotTesting(diffTool: tool)"))
         XCTAssertTrue(result.contains("case let .image(image):\n            return verifySnapshot(\n                of: image,"))
         // Without configuration the library defaults apply, passed to every snapshot rather than set globally.
         XCTAssertTrue(result.contains("private let session = PrefireSnapshotSession(\n        waitDefaults: SnapshotWaitDefaults()\n    )"))

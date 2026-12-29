@@ -62,7 +62,7 @@ render_configuration:
 | `test_file_path`                               | Output file path for generated tests. Default: DerivedData or resolved via plugin                                                                                                                                                         |
 | `template_file_path`                           | Custom template path relative to target. Optional. Defaults:‣ _PreviewTests.stencil_ for test plugin‣ _PreviewModels.stencil_ for playbook plugin. See [Templates documentation](Templates.md) for available context and filters. |
 | `simulator_device`                             | Device identifier used to run tests (e.g. `iPhone15,2`). Optional                                                                                                                                                                         |
-| `required_os`                                  | Minimal iOS version required for preview rendering. Optional                                                                                                                                                                              |
+| `required_os`                                  | Required major OS version for simulator tests. Optional                                                                                                                                                                              |
 | `snapshot_devices`                             | List of logical snapshot "targets" (used as trait collections). Each will snapshot separately. Optional                                                                                                                                   |
 | `preview_default_enabled`                      | Should all detected previews be included by default? Set `false` if you want to require `.prefireEnabled()` manually. Default: `true`                                                                                                     |
 | `use_grouped_snapshots`                        | Generate a single test file with all previews (`true`) or separate test files per source file (`false`). When `false`, use `{PREVIEW_FILE_NAME}` placeholder in `test_file_path`. Default: `true`                                         |
@@ -142,6 +142,29 @@ SettingsScreen
 The existing `Trip` references demonstrate accessibility problems, not a recommended spoken interface: flight field labels and values are read separately, and decorative symbols announce phrases such as “Selected: Selected. Image.” Keep these diffs visible when improving the example's accessibility; they are not an endorsement of that behavior.
 
 ---
+
+### 🧭 Reading a failing test
+
+**Image mismatch in Xcode.** Open the Report navigator (⌘9), select **Tests** and double-click the failed test. In **Activities**, expand **Compare** and select its PNG. The preview shows the reference on the left and the actual image on the right, at the same scale. The full-size images and pixel difference are under **Attached Failure Diff**.
+
+**Interactive comparison.** Open the **Compare** link in the failure message. Drag the divider or use the arrow keys. Select **Reference** or **Actual** to see either image in full. The test console prints direct links to both PNGs.
+
+```text
+Compare     file:///…/PreviewTests.generated/AuthView.2.png.html
+```
+
+The generated tests use the exact paths SnapshotTesting supplies for a visual mismatch. A diff tool set via `withSnapshotTesting(diffTool:)` takes precedence. VoiceOver transcripts and accessibility assertions keep their own diagnostics.
+
+On CI, set `SNAPSHOT_ARTIFACTS` to a directory you collect on failure. Download the HTML and open it locally. It embeds both images, so treat it like the screenshots themselves. Local file links point to the machine that ran the tests.
+
+**Wrong simulator or OS.** Check the selected destination before changing the project configuration. Prefire stops the run before taking snapshots if the configured model or major OS version does not match.
+
+```text
+Prefire · Wrong simulator
+Expected   iPhone 16 Pro (iPhone17,1)
+Running    iPhone 13 Pro Max (iPhone14,3)
+Select iPhone 16 Pro (iPhone17,1) in Xcode or update simulator_device in .prefire.yml.
+```
 
 ### macOS snapshot tests
 

@@ -24,14 +24,32 @@ public struct PrefireSnapshotEnvironment {
         #if os(iOS) || os(tvOS)
         if let simulatorDevice, let deviceModel = ProcessInfo().environment["SIMULATOR_MODEL_IDENTIFIER"] {
             guard deviceModel.contains(simulatorDevice) else {
-                fatalError("Switch to using \(simulatorDevice) for these tests. (You are using \(deviceModel))")
+                let expected = PrefireDeviceIdentifier.describe(simulatorDevice)
+                let actual = PrefireDeviceIdentifier.describe(deviceModel, name: ProcessInfo().environment["SIMULATOR_DEVICE_NAME"])
+                fatalError("""
+                Prefire · Wrong simulator
+                Expected   \(expected)
+                Running    \(actual)
+                Select \(expected) in Xcode or update simulator_device in .prefire.yml.
+                """)
             }
         }
 
         if let osVersion {
             let currentVersion = ProcessInfo().operatingSystemVersion
             guard currentVersion.majorVersion == osVersion else {
-                fatalError("Switch to iOS \(osVersion) for these tests. (You are using \(currentVersion))")
+                #if os(tvOS)
+                let platform = "tvOS"
+                #else
+                let platform = "iOS"
+                #endif
+                let version = "\(currentVersion.majorVersion).\(currentVersion.minorVersion).\(currentVersion.patchVersion)"
+                fatalError("""
+                Prefire · Wrong OS version
+                Expected   \(platform) \(osVersion).x
+                Running    \(platform) \(version)
+                Select a \(platform) \(osVersion) simulator or update required_os in .prefire.yml.
+                """)
             }
         }
 

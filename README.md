@@ -344,6 +344,9 @@ All options are in the [Configuration guide](Documentation/Configuration.md). To
 
 ## 🩺 Troubleshooting
 
+[Open a failed snapshot comparison or check the simulator destination](Documentation/Configuration.md#-reading-a-failing-test).
+
+
 | Problem | Fix |
 |---------|-----|
 | `NavigationView` in a preview doesn't work in Playbook | Use other views or layouts for your Playbook needs |
