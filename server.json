@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.BarredEwe/prefire",
   "title": "Prefire",
-  "description": "Render SwiftUI #Preview as PNG images, so an AI agent sees the views it changes",
+  "description": "Lint SwiftUI previews and render them as PNG images for AI agents",
   "websiteUrl": "https://github.com/BarredEwe/Prefire/blob/main/Documentation/AI.md",
   "repository": {
     "url": "https://github.com/BarredEwe/Prefire",
