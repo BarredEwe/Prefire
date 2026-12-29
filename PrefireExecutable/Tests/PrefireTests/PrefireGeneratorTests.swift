@@ -48,6 +48,42 @@ final class PrefireGeneratorTests: XCTestCase {
         XCTAssertFalse(result.contains("TestPreview_Ignored"), "Should skip explicitly ignored preview")
     }
 
+    func testOutputIsRewrittenOnlyWhenItChanges() async throws {
+        let file = Path(fixtureTestPreviewSource)
+        let output = Path("/tmp/unchanged_output_previews.swift")
+        let cache = Path("/tmp/cache_unchanged_output/")
+        let template = "{% for p in argument.previewsMacrosDict %}{{ p.componentTestName }}\n{% endfor %}"
+        try? output.delete()
+
+        func generate(template: String) async throws {
+            try await PrefireGenerator.generate(
+                version: "1.0.0",
+                sources: [file],
+                output: output,
+                arguments: [:],
+                inlineTemplate: template,
+                defaultEnabled: true,
+                cacheDir: cache,
+                useGroupedSnapshots: true
+            )
+        }
+
+        try await generate(template: template)
+        let pastDate = Date(timeIntervalSince1970: 0)
+        try FileManager.default.setAttributes([.modificationDate: pastDate], ofItemAtPath: output.string)
+
+        try await generate(template: template)
+        XCTAssertEqual(try modificationDate(of: output), pastDate, "Identical output must not be rewritten, or every build recompiles it")
+
+        try await generate(template: "Changed\n" + template)
+        XCTAssertNotEqual(try modificationDate(of: output), pastDate, "Changed output must be rewritten")
+        XCTAssertTrue(try output.read(.utf8).hasPrefix("Changed\n"))
+    }
+
+    private func modificationDate(of path: Path) throws -> Date? {
+        try FileManager.default.attributesOfItem(atPath: path.string)[.modificationDate] as? Date
+    }
+
     func testParameterizedPreviewRendersSnapshotTemplate() async throws {
         let file = Path("/tmp/ParameterizedPreview.swift")
         let output = Path("/tmp/ParameterizedPreviewTests.generated.swift")
@@ -75,6 +111,10 @@ final class PrefireGeneratorTests: XCTestCase {
         let result = try output.read(.utf8)
 
         XCTAssertTrue(result.contains("for (previewArgumentIndex, previewArgument) in ([\"- A\", \"- B\"]).enumerated()"))
+        XCTAssertTrue(result.contains(
+            "session.prepareEnvironment()\n\n        for (previewArgumentIndex, previewArgument)"
+        ))
+        XCTAssertEqual(result.components(separatedBy: "session.prepareEnvironment()").count - 1, 1)
         XCTAssertTrue(result.contains("let suffix = previewArgument"))
         XCTAssertTrue(result.contains("name: \"TextView-\\(previewArgumentIndex + 1)-\\(String(describing: previewArgument))\""))
         XCTAssertTrue(result.contains("Text(\"1 \\(suffix)\")"))
@@ -107,11 +147,208 @@ final class PrefireGeneratorTests: XCTestCase {
         let result = try output.read(.utf8)
 
         XCTAssertTrue(result.contains("fixedLayoutSize: CGSize(width: 640, height: Layout.height)"))
-        XCTAssertTrue(result.contains("let strategy: Snapshotting<NSView, NSImage>"))
-        XCTAssertTrue(result.contains("size: prefireSnapshot.device.size"))
+        XCTAssertTrue(result.contains("device: session.device,\n            fixedLayoutSize:"))
+        XCTAssertTrue(result.contains("on: .image(precision: capture.precision, perceptualPrecision: capture.perceptualPrecision, size: size)"))
         XCTAssertTrue(result.contains("isScreen: false,"))
-        // On iOS/tvOS the layout follows `isScreen` only.
-        XCTAssertTrue(result.contains("layout: prefireSnapshot.isScreen ? .device(config: prefireSnapshot.device.imageConfig) : .sizeThatFits"))
+        // On iOS/tvOS the layout follows `isScreen` only, which the library resolves.
+        XCTAssertTrue(result.contains("layout: device.map { .device(config: ViewImageConfig(safeArea: $0.safeArea, size: $0.size, traits: $0.traits)) } ?? .sizeThatFits"))
+    }
+
+    /// Conformance inherited through another protocol has to be detected, not just the one
+    /// written on the declaration.
+    func testProviderDetectedThroughIntermediateProtocol() async throws {
+        let file = Path("/tmp/PrefireIndirectProvider.swift")
+        let output = Path("/tmp/PrefireIndirectProviderTests.generated.swift")
+        let cache = Path("/tmp/cache_prefire_indirect_provider/")
+        try file.write("""
+        import SwiftUI
+
+        protocol PrefireProvider {}
+        protocol TeamProvider: PrefireProvider {}
+
+        struct Panel_Previews: PreviewProvider, TeamProvider {
+            static var previews: some View {
+                Text("Panel")
+            }
+        }
+
+        """)
+
+        try await PrefireGenerator.generate(
+            version: "1.0.0",
+            sources: [file],
+            output: output,
+            arguments: [:],
+            inlineTemplate: EmbeddedTemplates.previewTests,
+            defaultEnabled: true,
+            cacheDir: cache,
+            useGroupedSnapshots: true
+        )
+
+        let result = try output.read(.utf8)
+        XCTAssertTrue(result.contains(
+            "session.prepareEnvironment()\n\n        assertSnapshots(of: Panel_Previews._allPreviews)"
+        ))
+        XCTAssertEqual(result.components(separatedBy: "session.prepareEnvironment()").count - 1, 1)
+        XCTAssertFalse(result.contains("TeamProvider._allPreviews"))
+    }
+
+    func testProviderDetectedThroughProtocolComposition() async throws {
+        let file = Path("/tmp/PrefireCompositionProvider.swift")
+        let output = Path("/tmp/PrefireCompositionProviderTests.generated.swift")
+        let cache = Path("/tmp/cache_prefire_composition_provider/")
+        try file.write("""
+        import SwiftUI
+
+        protocol PrefireProvider {}
+
+        struct Panel_Previews: PreviewProvider & PrefireProvider {
+            static var previews: some View {
+                Text("Panel")
+            }
+        }
+
+        """)
+
+        try await PrefireGenerator.generate(
+            version: "1.0.0",
+            sources: [file],
+            output: output,
+            arguments: [:],
+            inlineTemplate: EmbeddedTemplates.previewTests,
+            defaultEnabled: true,
+            cacheDir: cache,
+            useGroupedSnapshots: true
+        )
+
+        XCTAssertTrue(try output.read(.utf8).contains("assertSnapshots(of: Panel_Previews._allPreviews)"))
+    }
+
+    /// Conformance added by an extension in another file has to be detected too.
+    func testProviderDetectedThroughExtension() async throws {
+        let declaration = Path("/tmp/PrefireExtensionProviderDecl.swift")
+        let conformance = Path("/tmp/PrefireExtensionProviderConformance.swift")
+        let output = Path("/tmp/PrefireExtensionProviderTests.generated.swift")
+        let cache = Path("/tmp/cache_prefire_extension_provider/")
+        try declaration.write("""
+        import SwiftUI
+
+        protocol PrefireProvider {}
+
+        struct Panel_Previews: PreviewProvider {
+            static var previews: some View {
+                Text("Panel")
+            }
+        }
+
+        """)
+        try conformance.write("extension Panel_Previews: PrefireProvider {}\n")
+
+        try await PrefireGenerator.generate(
+            version: "1.0.0",
+            sources: [declaration, conformance],
+            output: output,
+            arguments: [:],
+            inlineTemplate: EmbeddedTemplates.previewTests,
+            defaultEnabled: true,
+            cacheDir: cache,
+            useGroupedSnapshots: true
+        )
+
+        XCTAssertTrue(try output.read(.utf8).contains("assertSnapshots(of: Panel_Previews._allPreviews)"))
+    }
+
+    /// `extension X: PrefireProvider` for a type declared outside the scanned sources still gets a test.
+    func testProviderDetectedThroughExtensionOfUndeclaredType() async throws {
+        let file = Path("/tmp/PrefireExternalExtensionProvider.swift")
+        let output = Path("/tmp/PrefireExternalExtensionProviderTests.generated.swift")
+        let cache = Path("/tmp/cache_prefire_external_extension_provider/")
+        try file.write("""
+        import Prefire
+
+        extension ExternalPanel_Previews: PrefireProvider {}
+
+        """)
+
+        try await PrefireGenerator.generate(
+            version: "1.0.0",
+            sources: [file],
+            output: output,
+            arguments: [:],
+            inlineTemplate: EmbeddedTemplates.previewTests,
+            defaultEnabled: true,
+            cacheDir: cache,
+            useGroupedSnapshots: true
+        )
+
+        let result = try output.read(.utf8)
+        XCTAssertTrue(result.contains("func test_externalPanel()"))
+        XCTAssertTrue(result.contains("assertSnapshots(of: ExternalPanel_Previews._allPreviews)"))
+    }
+
+    /// A nested provider must still produce a valid Swift function name.
+    func testNestedProviderGetsValidTestName() async throws {
+        let file = Path("/tmp/PrefireNestedProvider.swift")
+        let output = Path("/tmp/PrefireNestedProviderTests.generated.swift")
+        let cache = Path("/tmp/cache_prefire_nested_provider/")
+        try file.write("""
+        import SwiftUI
+
+        enum Feature {
+            struct Panel_Previews: PreviewProvider, PrefireProvider {
+                static var previews: some View {
+                    Text("Panel")
+                }
+            }
+        }
+
+        """)
+
+        try await PrefireGenerator.generate(
+            version: "1.0.0",
+            sources: [file],
+            output: output,
+            arguments: [:],
+            inlineTemplate: EmbeddedTemplates.previewTests,
+            defaultEnabled: true,
+            cacheDir: cache,
+            useGroupedSnapshots: true
+        )
+
+        let result = try output.read(.utf8)
+        XCTAssertTrue(result.contains("func test_feature_Panel()"))
+        XCTAssertTrue(result.contains("assertSnapshots(of: Feature.Panel_Previews._allPreviews)"))
+    }
+
+    /// The `annotated:` filter keeps working without Sourcery.
+    func testProviderDetectedThroughAnnotation() async throws {
+        let file = Path("/tmp/PrefireAnnotatedProvider.swift")
+        let output = Path("/tmp/PrefireAnnotatedProviderTests.generated.swift")
+        let cache = Path("/tmp/cache_prefire_annotated_provider/")
+        try file.write("""
+        import SwiftUI
+
+        // sourcery: PrefireProvider
+        struct Panel_Previews: PreviewProvider {
+            static var previews: some View {
+                Text("Panel")
+            }
+        }
+
+        """)
+
+        try await PrefireGenerator.generate(
+            version: "1.0.0",
+            sources: [file],
+            output: output,
+            arguments: [:],
+            inlineTemplate: EmbeddedTemplates.previewTests,
+            defaultEnabled: true,
+            cacheDir: cache,
+            useGroupedSnapshots: true
+        )
+
+        XCTAssertTrue(try output.read(.utf8).contains("assertSnapshots(of: Panel_Previews._allPreviews)"))
     }
 
     func testPrefireProviderTemplateUsesPreviewDeviceNotPreviewModel() async throws {
@@ -145,8 +382,7 @@ final class PrefireGeneratorTests: XCTestCase {
 
         let result = try output.read(.utf8)
 
-        XCTAssertTrue(result.contains("for preview in Panel_Previews._allPreviews"))
-        XCTAssertTrue(result.contains("PrefireSnapshot(preview, device: preview.device?.snapshotDeviceConfig() ?? deviceConfig)"))
+        XCTAssertTrue(result.contains("assertSnapshots(of: Panel_Previews._allPreviews)"))
         XCTAssertFalse(result.contains("preview.deviceConfig"))
     }
 
@@ -293,74 +529,10 @@ final class PrefireGeneratorTests: XCTestCase {
         XCTAssertTrue(result.contains("class TestPreviewTests: XCTestCase"), "Should use source file name as class name for ungrouped snapshots")
     }
 
-    func testGeneratedTestsExplainWhichSimulatorIsExpected() async throws {
+    func testTemplateWaitsForPreviewBeforeCapturing() async throws {
         let file = Path(fixtureTestPreviewSource)
-        let output = Path("/tmp/SimulatorMismatchTests.generated.swift")
-        let cache = Path("/tmp/cache_simulator_mismatch/")
-
-        try await PrefireGenerator.generate(
-            version: "1.0.0",
-            sources: [file],
-            output: output,
-            arguments: ["simulatorDevice": "iPhone17,1" as NSString, "simulatorOSVersion": 18 as NSNumber],
-            inlineTemplate: EmbeddedTemplates.previewTests,
-            defaultEnabled: true,
-            cacheDir: cache,
-            useGroupedSnapshots: true
-        )
-
-        let result = try output.read(.utf8)
-
-        XCTAssertFalse(result.contains("Switch to using"), "The unreadable message should be gone")
-        XCTAssertTrue(result.contains("Prefire: wrong simulator."))
-        XCTAssertTrue(result.contains("PrefireDeviceIdentifier.describe(simulatorDevice)"))
-        XCTAssertTrue(
-            result.contains("PrefireDeviceIdentifier.describe(deviceModel, name: ProcessInfo().environment[\"SIMULATOR_DEVICE_NAME\"])"),
-            "The name reported by the simulator should win over the identifier table"
-        )
-        XCTAssertTrue(result.contains("change `simulator_device` in .prefire.yml"))
-        XCTAssertTrue(result.contains("Prefire: wrong OS version."))
-        XCTAssertTrue(
-            result.contains("\\(osVersion.majorVersion).\\(osVersion.minorVersion).\\(osVersion.patchVersion)"),
-            "The OS version should be printed as a version, not as an OperatingSystemVersion dump"
-        )
-        XCTAssertTrue(result.contains("change `required_os` in .prefire.yml"))
-    }
-
-    func testGeneratedTestsLinkSnapshotFilesInFailures() async throws {
-        let file = Path(fixtureTestPreviewSource)
-        let output = Path("/tmp/SnapshotLinksTests.generated.swift")
-        let cache = Path("/tmp/cache_snapshot_links/")
-
-        try await PrefireGenerator.generate(
-            version: "1.0.0",
-            sources: [file],
-            output: output,
-            arguments: ["file": "/Users/dev/Tests/PreviewTests.generated.swift" as NSString],
-            inlineTemplate: EmbeddedTemplates.previewTests,
-            defaultEnabled: true,
-            cacheDir: cache,
-            useGroupedSnapshots: true
-        )
-
-        let result = try output.read(.utf8)
-
-        XCTAssertTrue(result.contains("private var snapshotSourceFile: String { \"/Users/dev/Tests/PreviewTests.generated.swift\" }"))
-        XCTAssertTrue(result.contains("appendingPathComponent(\"__Snapshots__\")"))
-        XCTAssertTrue(
-            result.contains("return failure.map { $0 + PrefireSnapshotFailure.fileLinks(for: $0, snapshotDirectory: snapshotDirectory) }"),
-            "The failure itself has to be passed on, so the links point at the images it is about"
-        )
-        XCTAssertFalse(
-            result.contains("hasPrefix"),
-            "Files must not be picked by name prefix: snapshots sharing a name differ only by SnapshotTesting's counter"
-        )
-    }
-
-    func testGeneratedTestsFallBackToOwnPathWhenNoSnapshotPathIsConfigured() async throws {
-        let file = Path(fixtureTestPreviewSource)
-        let output = Path("/tmp/SnapshotLinksWithoutFileTests.generated.swift")
-        let cache = Path("/tmp/cache_snapshot_links_no_file/")
+        let output = Path("/tmp/WaitPreviewTests.generated.swift")
+        let cache = Path("/tmp/cache_wait_preview/")
 
         try await PrefireGenerator.generate(
             version: "1.0.0",
@@ -375,28 +547,124 @@ final class PrefireGeneratorTests: XCTestCase {
 
         let result = try output.read(.utf8)
 
-        XCTAssertTrue(result.contains("private var snapshotSourceFile: String { #filePath }"))
+        // A wait that timed out is reported by the library, so the template only compares.
+        XCTAssertTrue(result.contains("for failure in session.failures(of: prefireSnapshot, verify: verify)"))
+        // iOS/tvOS compare the image captured where the preview settled, rendering it again would start it over.
+        XCTAssertTrue(result.contains("SnapshotTestingConfiguration.current?.diffTool ?? comparison"))
+        XCTAssertTrue(result.contains("PrefireSnapshotFailure.comparison(reference: reference, actual: actual)"))
+        XCTAssertTrue(result.contains("return withSnapshotTesting(diffTool: tool)"))
+        XCTAssertTrue(result.contains("case let .image(image):\n            return verifySnapshot(\n                of: image,"))
+        // Without configuration the library defaults apply, passed to every snapshot rather than set globally.
+        XCTAssertTrue(result.contains("private let session = PrefireSnapshotSession(\n        waitDefaults: SnapshotWaitDefaults()\n    )"))
     }
 
-    /// With `split_snapshot_directories`, each generated file points at its own `__Snapshots__` folder.
-    func testGeneratedTestsLinkPerSourceSnapshotDirectory() async throws {
+    func testTemplateAppliesWaitConfiguration() async throws {
         let file = Path(fixtureTestPreviewSource)
-        let outputTemplate = Path("/tmp/{PREVIEW_FILE_NAME}SplitLinksTests.generated.swift")
-        let cache = Path("/tmp/cache_snapshot_links_split/")
+        let output = Path("/tmp/WaitConfigurationPreviewTests.generated.swift")
+        let cache = Path("/tmp/cache_wait_configuration_preview/")
+        let args: [String: NSObject] = [
+            "snapshotWaitForIdle": "true" as NSString,
+            "snapshotWaitTimeout": "2.5" as NSString,
+            "drawHierarchyInKeyWindowDefaultEnabled": "true" as NSString,
+        ]
 
         try await PrefireGenerator.generate(
             version: "1.0.0",
             sources: [file],
-            output: outputTemplate,
-            arguments: ["file": "/Users/dev/Tests/{PREVIEW_FILE_NAME}Tests.generated.swift" as NSString],
+            output: output,
+            arguments: args,
             inlineTemplate: EmbeddedTemplates.previewTests,
             defaultEnabled: true,
             cacheDir: cache,
-            useGroupedSnapshots: false
+            useGroupedSnapshots: true
         )
 
-        let result = try Path("/tmp/TestPreviewSplitLinksTests.generated.swift").read(.utf8)
+        let result = try output.read(.utf8)
 
-        XCTAssertTrue(result.contains("private var snapshotSourceFile: String { \"/Users/dev/Tests/TestPreviewTests.generated.swift\" }"))
+        XCTAssertTrue(result.contains("""
+            private let session = PrefireSnapshotSession(
+                drawHierarchyInKeyWindow: true,
+                waitDefaults: SnapshotWaitDefaults(waitForIdle: true, timeout: 2.5)
+            )
+        """))
+    }
+
+    func testTemplateAppliesFullPageConfiguration() async throws {
+        let file = Path(fixtureTestPreviewSource)
+        let output = Path("/tmp/WaitFullPagePreviewTests.generated.swift")
+        let cache = Path("/tmp/cache_wait_full_page_preview/")
+
+        try await PrefireGenerator.generate(
+            version: "1.0.0",
+            sources: [file],
+            output: output,
+            arguments: ["fullPageSnapshots": "true" as NSString],
+            inlineTemplate: EmbeddedTemplates.previewTests,
+            defaultEnabled: true,
+            cacheDir: cache,
+            useGroupedSnapshots: true
+        )
+
+        let result = try output.read(.utf8)
+
+        XCTAssertTrue(result.contains("private let session = PrefireSnapshotSession(\n        fullPage: true,\n        waitDefaults: SnapshotWaitDefaults()\n    )"))
+    }
+
+    func testTemplateAppliesSimulatorAndDeviceConfiguration() async throws {
+        let file = Path(fixtureTestPreviewSource)
+        let output = Path("/tmp/DeviceConfigurationPreviewTests.generated.swift")
+        let cache = Path("/tmp/cache_device_configuration_preview/")
+        let args: [String: NSObject] = [
+            "simulatorDevice": "iPhone15,2" as NSString,
+            "simulatorOSVersion": "17" as NSString,
+            "snapshotDevices": "iPhone 15|iPad" as NSString,
+            "file": "/Tests/PreviewTests.generated.swift" as NSString,
+        ]
+
+        try await PrefireGenerator.generate(
+            version: "1.0.0",
+            sources: [file],
+            output: output,
+            arguments: args,
+            inlineTemplate: EmbeddedTemplates.previewTests,
+            defaultEnabled: true,
+            cacheDir: cache,
+            useGroupedSnapshots: true
+        )
+
+        let result = try output.read(.utf8)
+
+        XCTAssertTrue(result.contains("""
+            private let session = PrefireSnapshotSession(
+                simulatorDevice: "iPhone15,2",
+                osVersion: 17,
+                devices: ["iPhone 15", "iPad"],
+                waitDefaults: SnapshotWaitDefaults()
+            )
+        """))
+        XCTAssertTrue(result.contains("private var file: StaticString { .init(stringLiteral: \"/Tests/PreviewTests.generated.swift\") }"))
+        // Every comparison stores its reference next to the configured file.
+        XCTAssertEqual(result.components(separatedBy: "record: record, file: self.file,\n").count - 1, 4)
+    }
+
+    func testTemplateAppliesWaitTimeoutAlone() async throws {
+        let file = Path(fixtureTestPreviewSource)
+        let output = Path("/tmp/WaitTimeoutPreviewTests.generated.swift")
+        let cache = Path("/tmp/cache_wait_timeout_preview/")
+
+        try await PrefireGenerator.generate(
+            version: "1.0.0",
+            sources: [file],
+            output: output,
+            arguments: ["snapshotWaitTimeout": "2.5" as NSString],
+            inlineTemplate: EmbeddedTemplates.previewTests,
+            defaultEnabled: true,
+            cacheDir: cache,
+            useGroupedSnapshots: true
+        )
+
+        let result = try output.read(.utf8)
+
+        XCTAssertTrue(result.contains("waitDefaults: SnapshotWaitDefaults(timeout: 2.5)"))
     }
 }

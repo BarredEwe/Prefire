@@ -3,7 +3,8 @@
 Supports:
 - ✅ SPM Plugin (`Package.swift`)
 - ✅ Xcode Build Tool Plugin
-- ✅ CLI (`brew install prefire`)
+- ✅ CLI (`brew install barredewe/prefire/prefire`)
+- ✅ Mint (*Beta*) (`mint install BarredEwe/Prefire`)
 - ✅ GitHub Actions / CI
 
 
@@ -21,7 +22,7 @@ You can integrate Prefire as an Xcode Build Tool Plug-in if you're working on a 
 
 > 💡 If your project doesn't have a test target yet, create one via "File → New → Target → Unit Testing Bundle".
 
-3. Select the target to which you want to add linting and open the `Build Phases` inspector.
+3. Select the test target and open the `Build Phases` inspector.
 
 4. Locate `Run Build Tool Plug-ins` and click the `+` button. Select `PrefireTestsPlugin` from the list.
 
@@ -41,7 +42,7 @@ You can integrate Prefire as a Swift Package Manager Plug-in if you're working w
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/BarredEwe/Prefire", from: "4.0.0")
+    .package(url: "https://github.com/BarredEwe/Prefire", from: "6.3.0")
 ]
 ```
 
@@ -89,4 +90,36 @@ Use `--help` with any command to see available options:
 ```bash
 prefire tests --help
 prefire playbook --help
+```
+
+---
+
+### Mint
+
+Install the bundled CLI via [Mint](https://github.com/yonaskolb/Mint):
+
+```bash
+mint install BarredEwe/Prefire
+```
+
+The installed `prefire` wrapper ships the `PrefireBinary` artifactbundle as an embedded SwiftPM resource, so it is self-contained — no external binary path is required. To override the path of the embedded binary (e.g. for local development against an in-progress build), set `PREFIRE_BINARY_PATH` to the absolute path of the `prefire` executable.
+
+---
+
+### Excluding previews from release builds
+
+When preparing for distribution, you may want to exclude your `PreviewProvider` and mock data from release builds. This can be achieved by wrapping them in `#if DEBUG` compiler directives. Alternatively, you can pass a compiler flag to exclude `PreviewModels` from release builds.
+
+To exclude `PreviewModels` using Swift Package Manager, pass the `PLAYBOOK_DISABLED` swift setting in the package that links `PrefirePlaybookPlugin`:
+
+```swift
+swiftSettings: [
+    .define("PLAYBOOK_DISABLED", .when(configuration: .release)),
+]
+```
+
+If you are using Xcode, you can pass the compiler flag in the Xcode build settings:
+
+```
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = PLAYBOOK_DISABLED;
 ```

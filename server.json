@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.BarredEwe/prefire",
+  "title": "Prefire",
+  "description": "Lint SwiftUI previews and render them as PNG images for AI agents",
+  "websiteUrl": "https://github.com/BarredEwe/Prefire/blob/main/Documentation/AI.md",
+  "repository": {
+    "url": "https://github.com/BarredEwe/Prefire",
+    "source": "github",
+    "id": "529987661"
+  },
+  "version": "6.7.0",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/BarredEwe/Prefire/releases/download/6.7.0/prefire-mcp-6.7.0.mcpb",
+      "version": "6.7.0",
+      "fileSha256": "b6165bfe7d801fedd3fb7ca9332b79edd45b73e5796c452c7f86ee900e7e8726",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

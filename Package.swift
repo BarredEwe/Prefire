@@ -5,8 +5,9 @@ import PackageDescription
 
 let package = Package(
     name: "Prefire",
-    platforms: [.iOS(.v14), .macOS(.v13)],
+    platforms: [.iOS(.v14), .macOS(.v13), .watchOS(.v7)],
     products: [
+        .library(name: "PrefireVoiceOver", targets: ["PrefireVoiceOver"]),
         .library(
             name: "Prefire",
             targets: ["Prefire"]
@@ -26,8 +27,14 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "PrefireVoiceOver",
+            dependencies: ["Prefire"],
+            resources: [.copy("PrivacyInfo.xcprivacy")]
+        ),
+        .target(
             name: "Prefire",
-            dependencies: []
+            dependencies: [],
+            resources: [.copy("PrivacyInfo.xcprivacy")]
         ),
         .executableTarget(
             name: "PrefireCLI",

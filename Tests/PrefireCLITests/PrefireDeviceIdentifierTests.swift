@@ -3,6 +3,8 @@ import XCTest
 
 final class PrefireDeviceIdentifierTests: XCTestCase {
     func testNameForKnownIdentifier() {
+        XCTAssertEqual(PrefireDeviceIdentifier.name(for: "iPhone18,1"), "iPhone 17 Pro")
+        XCTAssertEqual(PrefireDeviceIdentifier.name(for: "iPhone18,4"), "iPhone Air")
         XCTAssertEqual(PrefireDeviceIdentifier.name(for: "iPhone17,1"), "iPhone 16 Pro")
         XCTAssertEqual(PrefireDeviceIdentifier.name(for: "iPhone14,3"), "iPhone 13 Pro Max")
         XCTAssertEqual(PrefireDeviceIdentifier.name(for: "iPad14,1"), "iPad mini (6th generation)")

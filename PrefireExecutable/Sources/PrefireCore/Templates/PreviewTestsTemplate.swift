@@ -3,7 +3,6 @@ extension EmbeddedTemplates {
 // swiftlint:disable all
 // swiftformat:disable all
 
-import Foundation
 import XCTest
 import SwiftUI
 import Prefire
@@ -16,79 +15,87 @@ import {{ import }}
 {% for import in argument.testableImports %}
 @testable import {{ import }}
 {% endfor %}
-import SnapshotTesting
+@_spi(Internals) import SnapshotTesting
+{% set voiceOverStrategies argument.voiceOverSnapshots|split:"|" %}
+{% if not argument.voiceOverSnapshots or ("image" in voiceOverStrategies) %}
 #if canImport(AccessibilitySnapshot) && (os(iOS) || os(tvOS))
     import AccessibilitySnapshot
 #endif
+{% endif %}
+{% if "text" in voiceOverStrategies %}
+#if os(iOS)
+    import AccessibilitySnapshotParser
+    import PrefireVoiceOver
+#endif
+#if !os(iOS)
+    #warning("voiceover_snapshots lists text, which is iOS only: this platform records no VoiceOver text")
+#endif
+{% endif %}
+{% if "image" in voiceOverStrategies %}
+#if !(canImport(AccessibilitySnapshot) && (os(iOS) || os(tvOS)))
+    #warning("voiceover_snapshots lists image, which needs AccessibilitySnapshot on iOS or tvOS: this target records no accessibility image")
+#endif
+{% endif %}
 
 @MainActor class {PREVIEW_FILE_NAME}Tests: XCTestCase {
-    private var simulatorDevice: String?{% if argument.simulatorDevice %} = "{{ argument.simulatorDevice|default:nil }}"{% endif %}
-    private var requiredOSVersion: Int?{% if argument.simulatorOSVersion %} = {{ argument.simulatorOSVersion }}{% endif %}
-    private let snapshotDevices: [String]{% if argument.snapshotDevices %} = {{ argument.snapshotDevices|split:"|" }}{% else %} = []{% endif %}
-#if os(iOS)
-    private let deviceConfig: DeviceConfig = ViewImageConfig.iPhoneX.deviceConfig
-#elseif os(tvOS)
-    private let deviceConfig: DeviceConfig = ViewImageConfig.tv.deviceConfig
-#elseif os(macOS)
-    private let deviceConfig = DeviceConfig()
-#endif
-
-
+    private let session = PrefireSnapshotSession(
+        {% if argument.simulatorDevice %}
+        simulatorDevice: "{{ argument.simulatorDevice }}",
+        {% endif %}
+        {% if argument.simulatorOSVersion %}
+        osVersion: {{ argument.simulatorOSVersion }},
+        {% endif %}
+        {% if argument.snapshotDevices %}
+        devices: {{ argument.snapshotDevices|split:"|" }},
+        {% endif %}
+        {% if argument.drawHierarchyInKeyWindowDefaultEnabled %}
+        drawHierarchyInKeyWindow: {{ argument.drawHierarchyInKeyWindowDefaultEnabled }},
+        {% endif %}
+        {% if argument.fullPageSnapshots %}
+        fullPage: true,
+        {% endif %}
+        waitDefaults: SnapshotWaitDefaults({% if argument.snapshotWaitForIdle %}waitForIdle: {{ argument.snapshotWaitForIdle }}{% if argument.snapshotWaitTimeout %}, {% endif %}{% endif %}{% if argument.snapshotWaitTimeout %}timeout: {{ argument.snapshotWaitTimeout }}{% endif %})
+    )
     {% if argument.file %}
 
     private var file: StaticString { .init(stringLiteral: "{{ argument.file }}") }
-
-    /// Same value as `file`, as a `String`: the path SnapshotTesting derives `__Snapshots__` from.
-    private var snapshotSourceFile: String { "{{ argument.file }}" }
-    {% else %}
-
-    /// Path SnapshotTesting derives `__Snapshots__` from when no snapshot path is configured.
-    private var snapshotSourceFile: String { #filePath }
     {% endif %}
-
-    @MainActor override func setUp() async throws {
-        try await super.setUp()
-
-        prepareEnvironment()
-    }
 
     // MARK: - PreviewProvider
 
-    {% for type in types.types where type.implements.PrefireProvider or type.based.PrefireProvider or type|annotated:"PrefireProvider" %}
-    func test_{{ type.name|lowerFirstLetter|replace:"_Previews", "" }}() {
-        for preview in {{ type.name }}._allPreviews {
-            let prefireSnapshot = PrefireSnapshot(preview, device: preview.device?.snapshotDeviceConfig() ?? deviceConfig)
-            if let failure = assertSnapshots(for: prefireSnapshot) {
-                XCTFail(failure)
-            }
-        }
+    {% for type in types.types where type.kind != "protocol" and (type.implements.PrefireProvider or type.based.PrefireProvider or type|annotated:"PrefireProvider") %}
+    func test_{{ type.name|lowerFirstLetter|replace:"_Previews", ""|replace:".", "_" }}() {
+        session.prepareEnvironment()
+
+        assertSnapshots(of: {{ type.name }}._allPreviews)
     }
     {%- if not forloop.last %}
 
     {% endif %}
     {% endfor %}
     {% if argument.previewsMacrosDict %}
+
     // MARK: - Macros
 
     {% for macroModel in argument.previewsMacrosDict %}
-    func test_{{ macroModel.componentTestName }}_Preview() {        
+{# Written once for both kinds of preview below, indented where it is used. #}
+{% set snapshotAssertion %}assertSnapshots(for: PrefireSnapshot(
+    {
+        {% if macroModel.properties and not macroModel.hasArguments %}PreviewWrapper{{ macroModel.componentTestName }}(){% else %}{{ macroModel.body|indent:8 }}{% endif %}
+    },
+    name: "{{ macroModel.displayName }}{% if macroModel.hasArguments %}-\(previewArgumentIndex + 1)-\(String(describing: previewArgument)){% endif %}",
+    isScreen: {% if macroModel.isScreen == 1 %}true{% else %}false{% endif %},
+    device: session.device{% if macroModel.fixedLayoutSize %},
+    fixedLayoutSize: {{ macroModel.fixedLayoutSize }}{% endif %}
+)){% endset %}
+    func test_{{ macroModel.componentTestName }}_Preview() {
+        session.prepareEnvironment()
+
         {% if macroModel.hasArguments %}
         for (previewArgumentIndex, previewArgument) in ({{ macroModel.arguments }}).enumerated() {
             let {{ macroModel.argumentPattern }} = previewArgument
 
-            let prefireSnapshot = PrefireSnapshot(
-                {
-                    {{ macroModel.body|indent:20 }}
-                },
-                name: "{{ macroModel.displayName }}-\(previewArgumentIndex + 1)-\(String(describing: previewArgument))",
-                isScreen: {% if macroModel.isScreen == 1 %}true{% else %}false{% endif %},
-                device: deviceConfig,
-                fixedLayoutSize: {% if macroModel.fixedLayoutSize %}{{ macroModel.fixedLayoutSize }}{% else %}nil{% endif %}
-            )
-
-            if let failure = assertSnapshots(for: prefireSnapshot) {
-                XCTFail(failure)
-            }
+            {{ snapshotAssertion|indent:12 }}
         }
         {% else %}
         {% if macroModel.properties %}
@@ -98,24 +105,9 @@ import SnapshotTesting
                 {{ macroModel.body|indent:12 }}
             }
         }
-        {% endif %}
-        let prefireSnapshot = PrefireSnapshot(
-            {
-                {% if macroModel.properties %}
-                PreviewWrapper{{ macroModel.componentTestName }}()
-                {% else %}
-                {{ macroModel.body|indent:12 }}
-                {% endif %}
-            },
-            name: "{{ macroModel.displayName }}",
-            isScreen: {% if macroModel.isScreen == 1 %}true{% else %}false{% endif %},
-            device: deviceConfig,
-            fixedLayoutSize: {% if macroModel.fixedLayoutSize %}{{ macroModel.fixedLayoutSize }}{% else %}nil{% endif %}
-        )
 
-        if let failure = assertSnapshots(for: prefireSnapshot) {
-            XCTFail(failure)
-        }
+        {% endif %}
+        {{ snapshotAssertion|indent:8 }}
         {% endif %}
     }
     {%- if not forloop.last %}
@@ -123,191 +115,140 @@ import SnapshotTesting
     {% endif %}
     {% endfor %}
     {% endif %}
-    // MARK: Private
 
-    private func assertSnapshots<Content: SwiftUI.View>(for prefireSnapshot: PrefireSnapshot<Content>) -> String? {
-        #if os(macOS)
-        return assertSnapshot(for: prefireSnapshot)
-        #else
-        guard !snapshotDevices.isEmpty else {
-            return assertSnapshot(for: prefireSnapshot)
+    // MARK: - SnapshotTesting
+
+    private func assertSnapshots(of previews: [_Preview], testName: String = #function, filePath: StaticString = #filePath, line: UInt = #line) {
+        for preview in previews {
+            assertSnapshots(for: session.snapshot(of: preview, testName: testName), filePath: filePath, line: line)
         }
-
-        for deviceName in snapshotDevices {
-            var snapshot = prefireSnapshot
-            guard let device: DeviceConfig = PreviewDevice(rawValue: deviceName).snapshotDevice() else {
-                fatalError("Unknown device name from configuration file: \(deviceName)")
-            }
-
-            snapshot.name = "\(prefireSnapshot.name)-\(deviceName)"
-            snapshot.device = device
-
-            // Ignore specific device safe area
-            snapshot.device.safeArea = .zero
-
-            // Ignore specific device display scale
-            snapshot.traits = UITraitCollection(displayScale: 2.0)
-
-            if let failure = assertSnapshot(for: snapshot) {
-                XCTFail(failure)
-            }
-        }
-
-        return nil
-        #endif
     }
 
-    private func assertSnapshot<Content: SwiftUI.View>(for prefireSnapshot: PrefireSnapshot<Content>) -> String? {
-        let (previewView, preferences) = prefireSnapshot.loadViewWithPreferences()
+    private func assertSnapshots<Content: SwiftUI.View>(for prefireSnapshot: PrefireSnapshot<Content>, filePath: StaticString = #filePath, line: UInt = #line) {
+        for failure in session.failures(of: prefireSnapshot, verify: verify) {
+            XCTFail(failure, file: filePath, line: line)
+        }
+    }
 
-        #if os(macOS)
-        let strategy: Snapshotting<NSView, NSImage> = .wait(
-            for: preferences.delay,
-            on: .image(
-                precision: preferences.precision,
-                perceptualPrecision: preferences.perceptualPrecision,
-                size: prefireSnapshot.device.size
-            )
-        )
-        #else
-        let strategy: Snapshotting<AnyView, UIImage> = .wait(
-            for: preferences.delay,
-            on: .image(
-                {% if argument.drawHierarchyInKeyWindowDefaultEnabled %}
-                drawHierarchyInKeyWindow: {{ argument.drawHierarchyInKeyWindowDefaultEnabled }},
-                {% endif %}
-                precision: preferences.precision,
-                perceptualPrecision: preferences.perceptualPrecision,
-                layout: prefireSnapshot.isScreen ? .device(config: prefireSnapshot.device.imageConfig) : .sizeThatFits,
-                traits: prefireSnapshot.traits
-            )
+    private func verify(_ capture: PrefireSnapshotCapture) -> String? {
+        let record: SnapshotTestingConfiguration.Record? = capture.record ? .all : nil
+{% set reference %}record: record,{% if argument.file %} file: self.file,{% endif %}{% endset %}
+
+        {% if not argument.voiceOverSnapshots or ("image" in voiceOverStrategies) %}
+        #if canImport(AccessibilitySnapshot) && ({% if "text" in voiceOverStrategies %}os(tvOS){% else %}os(iOS) || os(tvOS){% endif %})
+        SnapshotTesting.assertSnapshot(
+            of: capture.accessibilityController(),
+            as: .wait(for: capture.delay, on: .accessibilityImage(showActivationPoints: .always)),
+            {{ reference }}
+            testName: capture.name + ".accessibility"
         )
         #endif
-
-        let failure = verifySnapshot(
-            of: previewView,
-            as: strategy,
-            record: preferences.record ? .all : .missing{% if argument.file %},
-            file: file{% endif %},
-            testName: prefireSnapshot.name
-        )
-
-        #if canImport(AccessibilitySnapshot) && (os(iOS) || os(tvOS))
-            let vc = UIHostingController(rootView: previewView)
-            vc.view.frame = UIScreen.main.bounds
-
-            SnapshotTesting.assertSnapshot(
-                matching: vc,
-                as: .wait(for: preferences.delay, on: .accessibilityImage(showActivationPoints: .always)){% if argument.file %},
-                record: preferences.record ? .all : .missing,
-                file: file{% endif %},
-                testName: prefireSnapshot.name + ".accessibility"
-            )
-        #endif
-        return failure.map { $0 + PrefireSnapshotFailure.fileLinks(for: $0, snapshotDirectory: snapshotDirectory) }
-    }
-
-    /// Directory SnapshotTesting reads reference images from.
-    private var snapshotDirectory: URL {
-        let source = URL(fileURLWithPath: snapshotSourceFile)
-        return source
-            .deletingLastPathComponent()
-            .appendingPathComponent("__Snapshots__")
-            .appendingPathComponent(source.deletingPathExtension().lastPathComponent)
-    }
-
-    private func prepareEnvironment() {
-        #if os(iOS) || os(tvOS)
-        #if os(tvOS)
-        let osName = "tvOS"
-        #else
-        let osName = "iOS"
-        #endif
-
-        if let simulatorDevice, let deviceModel = ProcessInfo().environment["SIMULATOR_MODEL_IDENTIFIER"] {
-            guard deviceModel.contains(simulatorDevice) else {
-                let expected = PrefireDeviceIdentifier.describe(simulatorDevice)
-                let current = PrefireDeviceIdentifier.describe(deviceModel, name: ProcessInfo().environment["SIMULATOR_DEVICE_NAME"])
-                fatalError(
-                    """
-                    Prefire: wrong simulator. These tests are configured for \(expected), but are running on \(current).
-                    Pick \(expected) as the test destination, or change `simulator_device` in .prefire.yml.
-                    """
-                )
-            }
-        }
-
-        if let requiredOSVersion {
-            let osVersion = ProcessInfo().operatingSystemVersion
-            guard osVersion.majorVersion == requiredOSVersion else {
-                let current = "\(osVersion.majorVersion).\(osVersion.minorVersion).\(osVersion.patchVersion)"
-                fatalError(
-                    """
-                    Prefire: wrong OS version. These tests require \(osName) \(requiredOSVersion), but are running on \(osName) \(current).
-                    Pick a simulator running \(osName) \(requiredOSVersion), or change `required_os` in .prefire.yml.
-                    """
-                )
-            }
-        }
-
-        UIView.setAnimationsEnabled(false)
-        #endif
-    }
-}
-
-// MARK: - SnapshotTesting + Extensions
-
-#if os(iOS) || os(tvOS)
-private extension DeviceConfig {
-    var imageConfig: ViewImageConfig { ViewImageConfig(safeArea: safeArea, size: size, traits: traits) }
-}
-
-private extension ViewImageConfig {
-    var deviceConfig: DeviceConfig { DeviceConfig(safeArea: safeArea, size: size, traits: traits) }
-}
-
-private extension PreviewDevice {
-    func snapshotDevice() -> ViewImageConfig? {
-        switch rawValue {
+        {% endif %}
+        {% if "text" in voiceOverStrategies %}
         #if os(iOS)
-        case "iPhone 16 Pro Max", "iPhone 15 Pro Max", "iPhone 14 Pro Max", "iPhone 13 Pro Max", "iPhone 12 Pro Max":
-            return .iPhone13ProMax
-        case "iPhone 16 Pro", "iPhone 15 Pro", "iPhone 14 Pro", "iPhone 13 Pro", "iPhone 12 Pro":
-            return .iPhone13Pro
-        case "iPhone 16", "iPhone 15", "iPhone 14", "iPhone 13", "iPhone 12", "iPhone 11", "iPhone 10", "iPhone X":
-            return .iPhoneX
-        case "iPhone 6", "iPhone 6s", "iPhone 7", "iPhone 8", "iPhone SE (2nd generation)", "iPhone SE (3rd generation)":
-            return .iPhone8
-        case "iPhone 6 Plus", "iPhone 6s Plus", "iPhone 8 Plus":
-            return .iPhone8Plus
-        case "iPhone SE (1st generation)":
-            return .iPhoneSe
-        case "iPad":
-            return .iPad10_2
-        case "iPad Mini":
-            return .iPadMini
-        case "iPad Pro 11":
-            return .iPadPro11
-        case "iPad Pro 12.9":
-            return .iPadPro12_9
-        #elseif os(tvOS)
-        case "Apple TV":
-            return .tv
+        do {
+            let transcript = try capture.voiceOverTranscript(elements: Self.voiceOverElements, timeout: session.waitDefaults.timeout){% if "image" in voiceOverStrategies %} { controller in
+                #if canImport(AccessibilitySnapshot)
+                SnapshotTesting.assertSnapshot(
+                    of: controller,
+                    as: .accessibilityImage(showActivationPoints: .always),
+                    {{ reference }}
+                    testName: capture.name + ".accessibility"
+                )
+                #endif
+            }{% endif %}
+            if let failure = verifySnapshot(
+                of: transcript,
+                as: .lines,
+                {{ reference }}
+                testName: capture.name + ".voiceover.text"
+            ) {
+                return failure
+            }
+        } catch {
+            return "\(error)"
+        }
         #endif
-        default: return nil
+        {% endif %}
+
+        let comparison = SnapshotTestingConfiguration.DiffTool { reference, actual in
+            PrefireSnapshotFailure.comparison(reference: reference, actual: actual)
+        }
+        let tool = SnapshotTestingConfiguration.current?.diffTool ?? comparison
+        return withSnapshotTesting(diffTool: tool) {
+            verifyImage(capture, record: record)
         }
     }
 
-    func snapshotDeviceConfig() -> DeviceConfig? {
-        snapshotDevice()?.deviceConfig
+    private func verifyImage(_ capture: PrefireSnapshotCapture, record: SnapshotTestingConfiguration.Record?) -> String? {
+        switch capture.comparison {
+        #if os(macOS)
+        case let .view(size):
+            return verifySnapshot(
+                of: capture.view,
+                as: .wait(
+                    for: capture.delay,
+                    on: .image(precision: capture.precision, perceptualPrecision: capture.perceptualPrecision, size: size)
+                ),
+                {{ reference }}
+                testName: capture.name
+            )
+        #else
+        case let .image(image):
+            return verifySnapshot(
+                of: image,
+                as: .image(precision: capture.precision, perceptualPrecision: capture.perceptualPrecision, scale: capture.traits.displayScale),
+                {{ reference }}
+                testName: capture.name
+            )
+        case let .view(device):
+            return verifySnapshot(
+                of: capture.view,
+                as: .wait(
+                    for: capture.delay,
+                    on: .image(
+                        drawHierarchyInKeyWindow: session.drawHierarchyInKeyWindow,
+                        precision: capture.precision,
+                        perceptualPrecision: capture.perceptualPrecision,
+                        layout: device.map { .device(config: ViewImageConfig(safeArea: $0.safeArea, size: $0.size, traits: $0.traits)) } ?? .sizeThatFits,
+                        traits: capture.traits
+                    )
+                ),
+                {{ reference }}
+                testName: capture.name
+            )
+        #endif
+        }
     }
-}
-#endif
+    {% if "text" in voiceOverStrategies %}
 
-#if os(macOS)
-private extension PreviewDevice {
-    func snapshotDeviceConfig() -> DeviceConfig? { nil }
+    #if os(iOS)
+    /// What VoiceOver focuses in `view`, as AccessibilitySnapshot's parser finds it.
+    private static func voiceOverElements(in view: UIView) -> [VoiceOverTranscript.Element] {
+        let elements: [[VoiceOverTranscript.Element]] = AccessibilityHierarchyParser().parseAccessibilityHierarchy(
+            in: view,
+            makeElement: { element, traversalIndex, source in
+                [VoiceOverTranscript.Element(
+                    traversalIndex: traversalIndex,
+                    source: source,
+                    spokenDescription: element.description,
+                    hint: element.hint,
+                    customActions: element.customActions,
+                    customContent: element.customContent.map {
+                        .init(label: $0.label, value: $0.value, isImportant: $0.isImportant)
+                    },
+                    customRotors: element.customRotors.map {
+                        .init(name: $0.name, resultCount: $0.resultMarkers.count)
+                    },
+                    language: element.accessibilityLanguage
+                )]
+            },
+            makeContainer: { _, children, _ in Array(children.joined()) }
+        )
+        return Array(elements.joined())
+    }
+    #endif
+    {% endif %}
 }
-#endif
 """#
 }

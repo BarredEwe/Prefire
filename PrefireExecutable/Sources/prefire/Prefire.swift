@@ -10,6 +10,10 @@ struct Prefire: AsyncParsableCommand {
         subcommands: [
             Playbook.self,
             Tests.self,
+            Render.self,
+            Board.self,
+            Lint.self,
+            MCP.self,
             Version.self
         ]
     )

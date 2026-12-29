@@ -24,6 +24,10 @@ struct GeneratedTestsOptions {
     var useGroupedSnapshots: Bool
     var splitSnapshotDirectories: Bool
     var drawHierarchyInKeyWindowDefaultEnabled: Bool?
+    var snapshotWaitForIdle: Bool?
+    var snapshotWaitTimeout: Double?
+    var fullPageSnapshots: Bool
+    var voiceOverSnapshots: [String]?
 
     init(
         target: String?,
@@ -61,6 +65,10 @@ struct GeneratedTestsOptions {
         imports = config?.tests.imports
         testableImports = config?.tests.testableImports
         drawHierarchyInKeyWindowDefaultEnabled = config?.tests.drawHierarchyInKeyWindowDefaultEnabled
+        snapshotWaitForIdle = config?.tests.snapshotWaitForIdle
+        snapshotWaitTimeout = config?.tests.snapshotWaitTimeout
+        fullPageSnapshots = config?.tests.fullPageSnapshots ?? false
+        voiceOverSnapshots = config?.tests.voiceOverSnapshots
     }
 }
 
@@ -82,10 +90,15 @@ enum GenerateTestsCommand {
         static let previewsMacros = "previewsMacros"
         static let previewsMacrosDict = "previewsMacrosDict"
         static let drawHierarchyInKeyWindowDefaultEnabled = "drawHierarchyInKeyWindowDefaultEnabled"
+        static let snapshotWaitForIdle = "snapshotWaitForIdle"
+        static let snapshotWaitTimeout = "snapshotWaitTimeout"
+        static let fullPageSnapshots = "fullPageSnapshots"
+        static let voiceOverSnapshots = "voiceOverSnapshots"
     }
 
     static func run(_ options: GeneratedTestsOptions) async throws {
-        try await PrefireGenerator.generate(
+        if try PluginInputs.report(sources: options.sources, template: options.template) { return }
+        let files = try await PrefireGenerator.generateFiles(
             version: Prefire.Version.value,
             sources: options.sources,
             output: options.output + (options.useGroupedSnapshots ? Constants.snapshotFileName : Constants.snapshotFileTemplated),
@@ -93,8 +106,40 @@ enum GenerateTestsCommand {
             inlineTemplate: try options.template?.read(.utf8) ?? EmbeddedTemplates.previewTests,
             defaultEnabled: options.prefireEnabledMarker,
             cacheDir: options.cacheBasePath,
-            useGroupedSnapshots: options.useGroupedSnapshots
+            useGroupedSnapshots: options.useGroupedSnapshots,
+            owner: options.testTarget ?? options.target ?? ""
         )
+
+        // A SwiftPM build command must declare its outputs before filtering previews.
+        // Keep custom templates in separate files so file-private declarations remain private.
+        let env = ProcessInfo.processInfo.environment
+        if let directory = env["PREFIRE_SWIFTPM_TESTS"],
+           let count = env["PREFIRE_SWIFTPM_FILE_COUNT"].flatMap(Int.init) {
+            try writeCompilerInputs(files: files, root: Path(directory), count: count, custom: options.template != nil)
+        }
+    }
+
+    static func writeCompilerInputs(files: [Path], root: Path, count: Int, custom: Bool) throws {
+        try root.mkpath()
+        guard count > 0, !custom || files.count <= count else {
+            throw CocoaError(.fileWriteInvalidFileName, userInfo: [
+                NSLocalizedDescriptionKey: "More test files than declared by the SwiftPM build plan."
+            ])
+        }
+        for index in 0..<count {
+            let output = root + "PrefireTests_\(index).generated.swift"
+            let data: Data
+            if !custom {
+                // All built-in helpers belong to their test class. The compiled roster
+                // stays complete even when a YAML edit adds sources to a cached plan.
+                data = index == 0 ? try Data(files.map { try $0.read(.utf8) }.joined(separator: "\n").utf8) : Data()
+            } else {
+                data = index < files.count ? try Data(contentsOf: files[index].url) : Data()
+            }
+            if !output.exists || (try? output.read()) != data {
+                try data.write(to: output.url, options: .atomic)
+            }
+        }
     }
 
     static func makeArguments(for options: GeneratedTestsOptions) async -> [String: NSObject] {
@@ -119,6 +164,10 @@ enum GenerateTestsCommand {
                 ➜ Snapshot resources path: \(snapshotOutput ?? "nil")
                 ➜ Preview default enabled: \(options.prefireEnabledMarker)
                 ➜ drawHierarchyInKeyWindow default enabled: \(options.drawHierarchyInKeyWindowDefaultEnabled?.description ?? "nil")
+                ➜ Wait for idle by default: \(options.snapshotWaitForIdle?.description ?? "nil")
+                ➜ Wait timeout: \(options.snapshotWaitTimeout?.description ?? "nil")
+                ➜ Full page snapshots: \(options.fullPageSnapshots)
+                ➜ VoiceOver snapshots: \(options.voiceOverSnapshots?.joined(separator: ", ") ?? "default")
             """
         )
 
@@ -131,6 +180,11 @@ enum GenerateTestsCommand {
             Keys.mainTarget: options.target as? NSString,
             Keys.file: snapshotOutput?.string as? NSString,
             Keys.drawHierarchyInKeyWindowDefaultEnabled: options.drawHierarchyInKeyWindowDefaultEnabled?.description as? NSString,
+            Keys.snapshotWaitForIdle: options.snapshotWaitForIdle?.description as? NSString,
+            Keys.snapshotWaitTimeout: options.snapshotWaitTimeout?.description as? NSString,
+            Keys.fullPageSnapshots: options.fullPageSnapshots ? "true" as NSString : nil,
+            Keys.voiceOverSnapshots: options.voiceOverSnapshots
+                .map { $0.isEmpty ? "none" : $0.joined(separator: "|") } as? NSString
         ].filter({ $0.value != nil }) as? [String: NSObject] ?? [:]
     }
 }
